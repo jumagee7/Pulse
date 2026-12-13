@@ -19,6 +19,7 @@ import 'services/library_store.dart';
 import 'services/lyrics_service.dart';
 import 'services/media_catalog.dart';
 import 'services/music_handler.dart';
+import 'widgets/download_hud.dart';
 import 'widgets/pulse_widgets.dart';
 
 class PulseApp extends StatelessWidget {
@@ -1312,6 +1313,14 @@ class _PulseAppShellState extends State<_PulseAppShell>
                                       onFavorite: _toggleFavorite,
                                     ),
                                   ),
+                                Positioned(
+                                  top: 0,
+                                  left: 0,
+                                  right: 0,
+                                  child: DownloadHud(
+                                    store: widget.handler.downloads,
+                                  ),
+                                ),
                               ],
                             );
                           },

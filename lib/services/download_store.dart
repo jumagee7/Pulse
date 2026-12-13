@@ -68,6 +68,7 @@ class DownloadStore extends ChangeNotifier {
   final Map<String, _DownloadEntry> _entries = {};
   final Set<String> _downloading = {};
   final Map<String, double> _progress = {};
+  final Map<String, String> _activeTitles = {};
   Directory? _directory;
   bool _loaded = false;
 
@@ -124,6 +125,10 @@ class DownloadStore extends ChangeNotifier {
   double? progressFor(String? videoId) =>
       videoId == null ? null : _progress[videoId];
 
+  /// Titles of in-flight downloads keyed by video id, for status overlays.
+  Map<String, String> get activeDownloadTitles =>
+      Map.unmodifiable(_activeTitles);
+
   /// Local file path for a downloaded video, or `null` when not downloaded.
   String? localPathFor(String videoId) => _entries[videoId]?.path;
 
@@ -164,6 +169,7 @@ class DownloadStore extends ChangeNotifier {
     await load();
     _downloading.add(videoId);
     _progress[videoId] = 0;
+    _activeTitles[videoId] = track.title;
     notifyListeners();
 
     final directory = await _downloadsDirectory();
@@ -232,6 +238,7 @@ class DownloadStore extends ChangeNotifier {
     } finally {
       _downloading.remove(videoId);
       _progress.remove(videoId);
+      _activeTitles.remove(videoId);
       notifyListeners();
     }
   }

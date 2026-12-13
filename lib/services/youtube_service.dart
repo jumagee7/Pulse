@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:just_audio/just_audio.dart';
+import 'package:newpipeextractor_dart/newpipeextractor_dart.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../models/track.dart';
@@ -106,7 +107,8 @@ class YoutubeService {
               (stream) => stream.container.name.toLowerCase().contains('mp4'),
             )
             .toList();
-        final chosen = (mp4.isNotEmpty ? mp4 : candidates).withHighestBitrate();
+        final chosen = (mp4.isNotEmpty ? mp4 : candidates)
+            .withHighestBitrate();
         final isMp4 = chosen.container.name.toLowerCase().contains('mp4');
         final resolved = _CachedAudioStream(
           chosen.url,
@@ -120,8 +122,38 @@ class YoutubeService {
         _logDiagnostic('client $name failed for $videoId: $error');
       }
     }
+    // Innertube clients are still bot-checked on flagged IPs, so fall back to
+    // NewPipeExtractor (the library NewPipe itself uses), which tries many
+    // more clients and content styles before giving up.
+    try {
+      return await _resolveViaNewPipe(videoId);
+    } catch (error) {
+      _logDiagnostic('newpipe $videoId failed: $error');
+    }
     throw lastError ??
         StateError('No YouTube client could resolve this video.');
+  }
+
+  /// Resolves an audio-only URL through NewPipeExtractor. Prefers AAC/M4A
+  /// because ExoPlayer handles it more reliably than Opus/WebM.
+  Future<_CachedAudioStream> _resolveViaNewPipe(String videoId) async {
+    final video = await VideoExtractor.getStream(
+      'https://www.youtube.com/watch?v=$videoId',
+    );
+    final stream =
+        video.audioWithBestAacQuality ?? video.audioWithHighestQuality;
+    final url = stream?.url;
+    if (stream == null || url == null || url.isEmpty) {
+      throw StateError('NewPipe found no playable audio stream.');
+    }
+    final mimeType = (stream.formatMimeType ?? '').toLowerCase();
+    final resolved = _CachedAudioStream(
+      Uri.parse(url),
+      mimeType.startsWith('audio/') ? mimeType : 'audio/webm',
+      DateTime.now().add(const Duration(hours: 5)),
+    );
+    _audioCache[videoId] = resolved;
+    return resolved;
   }
 
   /// Innertube clients tried in order. iOS manages its own visitorData; the
