@@ -1,0 +1,915 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../models/track.dart';
+import '../services/download_store.dart';
+import '../services/music_handler.dart';
+import '../services/youtube_service.dart';
+import '../widgets/pulse_widgets.dart';
+import 'music_screens.dart';
+
+typedef _Mood = ({String label, String query, IconData icon});
+
+const _moods = <_Mood>[
+  (
+    label: 'Trending',
+    query: 'trending music this week',
+    icon: Icons.local_fire_department_rounded,
+  ),
+  (label: 'Afrobeats', query: 'afrobeats hits', icon: Icons.waves_rounded),
+  (label: 'Chill', query: 'chill vibes music', icon: Icons.nightlight_round),
+  (label: 'Hip-Hop', query: 'hip hop hits', icon: Icons.mic_rounded),
+  (label: 'Pop', query: 'pop hits 2026', icon: Icons.star_rounded),
+  (label: 'R&B', query: 'rnb soul mix', icon: Icons.favorite_rounded),
+  (
+    label: 'Workout',
+    query: 'workout motivation music',
+    icon: Icons.fitness_center_rounded,
+  ),
+  (
+    label: 'Focus',
+    query: 'lofi study beats',
+    icon: Icons.center_focus_strong_rounded,
+  ),
+  (label: 'Amapiano', query: 'amapiano mix', icon: Icons.piano_rounded),
+  (
+    label: 'Gospel',
+    query: 'gospel worship songs',
+    icon: Icons.auto_stories_rounded,
+  ),
+  (
+    label: 'Throwbacks',
+    query: 'throwback classics',
+    icon: Icons.replay_rounded,
+  ),
+  (label: 'Party', query: 'party anthems', icon: Icons.celebration_rounded),
+];
+
+class DiscoverScreen extends StatefulWidget {
+  const DiscoverScreen({
+    super.key,
+    required this.handler,
+    required this.onPlay,
+    required this.onOpenSettings,
+    required this.currentTrackId,
+    required this.isPlaying,
+    required this.active,
+    this.songDisplayStyle = SongDisplayStyle.cards,
+    this.bottomContentInset = 28,
+  });
+
+  final PulseAudioHandler handler;
+  final void Function(Track track, List<Track> queue) onPlay;
+  final VoidCallback onOpenSettings;
+  final String? currentTrackId;
+  final bool isPlaying;
+  final SongDisplayStyle songDisplayStyle;
+
+  /// Whether the Discover tab is currently visible. The feed only starts
+  /// loading once the tab is opened so the app stays quiet on launch.
+  final bool active;
+  final double bottomContentInset;
+
+  @override
+  State<DiscoverScreen> createState() => _DiscoverScreenState();
+}
+
+class _DiscoverScreenState extends State<DiscoverScreen> {
+  final _searchController = TextEditingController();
+  final _scrollController = ScrollController();
+  late final DiscoverFeed _feed = DiscoverFeed(widget.handler.youtube);
+
+  Timer? _debounce;
+  bool _started = false;
+  int _moodIndex = 0;
+  String _query = '';
+  bool _searching = false;
+  String? _searchError;
+  List<Track> _results = const [];
+  List<Track> _trending = const [];
+  bool _trendingLoading = true;
+  String? _feedError;
+  bool _playingFeed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+    if (widget.active) unawaited(_start());
+  }
+
+  @override
+  void didUpdateWidget(DiscoverScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !_started) unawaited(_start());
+    if (_playingFeed &&
+        widget.currentTrackId != null &&
+        !_feed.tracks.any((track) => track.id == widget.currentTrackId)) {
+      _playingFeed = false;
+      widget.handler.setQueueExtender(null);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.handler.setQueueExtender(null);
+    _debounce?.cancel();
+    _searchController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    _started = true;
+    await _loadMood(0);
+    unawaited(_loadTrending());
+  }
+
+  Future<void> _loadMood(int index) async {
+    setState(() {
+      _moodIndex = index;
+      _feedError = null;
+    });
+    await _feed.reset([_moods[index].query, ...DiscoverFeed.defaultSeeds]);
+    await _feed.loadMore(batchSize: 8);
+    if (!mounted) return;
+    setState(() => _feedError = _feed.tracks.isEmpty ? _feed.error : null);
+  }
+
+  Future<void> _loadTrending() async {
+    try {
+      final trending = await widget.handler.youtube.searchTracks(
+        'trending music this week',
+        limit: 10,
+      );
+      if (!mounted) return;
+      setState(() {
+        _trending = trending;
+        _trendingLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _trendingLoading = false);
+    }
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.extentAfter < 700) {
+      unawaited(_loadMore());
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_feed.loading || _feedError != null) return;
+    final added = await _feed.loadMore();
+    if (!mounted) return;
+    if (_playingFeed && added.isNotEmpty) {
+      unawaited(widget.handler.appendToQueue(added));
+    }
+    setState(() {
+      if (added.isEmpty) _feedError = _feed.error;
+    });
+  }
+
+  void _onQueryChanged(String value) {
+    setState(() => _query = value);
+    _debounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _results = const [];
+        _searching = false;
+        _searchError = null;
+      });
+      return;
+    }
+    _debounce = Timer(
+      const Duration(milliseconds: 450),
+      () => unawaited(_runSearch(trimmed)),
+    );
+  }
+
+  Future<void> _runSearch(String query) async {
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    try {
+      final results = await widget.handler.youtube.searchTracks(
+        query,
+        limit: 25,
+      );
+      if (!mounted || _query.trim() != query) return;
+      setState(() {
+        _results = results;
+        _searching = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchError = 'Could not reach YouTube. Check your connection.';
+        _results = const [];
+      });
+    }
+  }
+
+  void _playFeed() {
+    if (_feed.tracks.isEmpty) return;
+    _playingFeed = true;
+    widget.handler.setQueueExtender(_loadMore);
+    widget.onPlay(_feed.tracks.first, _feed.tracks);
+  }
+
+  void _playFrom(List<Track> queue, Track track, {required bool fromFeed}) {
+    _playingFeed = fromFeed;
+    widget.handler.setQueueExtender(fromFeed ? _loadMore : null);
+    widget.onPlay(track, queue);
+  }
+
+  Future<void> _showTrackOptions(Track track) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: pulseSurface,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.play_arrow_rounded, color: pulseRed),
+              title: const Text('Play now'),
+              onTap: () => Navigator.pop(context, 'play'),
+            ),
+            ListTile(
+              leading: Icon(Icons.playlist_play_rounded, color: pulseRed),
+              title: const Text('Play next'),
+              onTap: () => Navigator.pop(context, 'next'),
+            ),
+            if (track.isYoutube)
+              ListTile(
+                leading: Icon(
+                  widget.handler.downloads.isDownloaded(track.videoId)
+                      ? Icons.download_done_rounded
+                      : Icons.download_rounded,
+                  color: pulseRed,
+                ),
+                title: Text(
+                  widget.handler.downloads.isDownloaded(track.videoId)
+                      ? 'Remove download'
+                      : 'Download',
+                ),
+                onTap: () => Navigator.pop(
+                  context,
+                  widget.handler.downloads.isDownloaded(track.videoId)
+                      ? 'remove-download'
+                      : 'download',
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'download') {
+      unawaited(_download(track));
+    } else if (action == 'remove-download') {
+      unawaited(_removeDownload(track));
+    } else if (action == 'play') {
+      _playFrom(
+        _currentQueue(track),
+        track,
+        fromFeed: _feed.tracks.contains(track),
+      );
+    } else if (action == 'next') {
+      try {
+        await widget.handler.playNext(track);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text('"${track.title}" will play next.')),
+            );
+        }
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('Could not queue this track.')),
+            );
+        }
+      }
+    }
+  }
+
+  Future<void> _download(Track track) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('Downloading "${track.title}"…')));
+    try {
+      await widget.handler.downloads.download(track);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('"${track.title}" downloaded.')));
+    } catch (_) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Could not download "${track.title}".')),
+        );
+    }
+  }
+
+  Future<void> _removeDownload(Track track) async {
+    final videoId = track.videoId;
+    if (videoId == null) return;
+    try {
+      await widget.handler.downloads.remove(videoId);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('Removed download of "${track.title}".')),
+          );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('Could not remove the download.')),
+          );
+      }
+    }
+  }
+
+  List<Track> _currentQueue(Track track) {
+    if (_query.trim().isNotEmpty && _results.isNotEmpty) return _results;
+    if (_trending.contains(track)) return _trending;
+    return _feed.tracks;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final searching = _query.trim().isNotEmpty;
+    return SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+            child: PulsePageHeader(
+              title: 'Discover',
+              leading: IconButton(
+                tooltip: 'Settings',
+                onPressed: widget.onOpenSettings,
+                icon: const Icon(Icons.settings_outlined, color: pulseMuted),
+              ),
+              trailing: const SizedBox(width: 48, height: 48),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+            child: TextField(
+              controller: _searchController,
+              onChanged: _onQueryChanged,
+              textInputAction: TextInputAction.search,
+              style: const TextStyle(color: pulseText, fontSize: 14),
+              decoration: InputDecoration(
+                hintText: 'Search songs, artists, albums on YouTube',
+                hintStyle: const TextStyle(color: pulseMuted),
+                prefixIcon: Icon(Icons.search_rounded, color: pulseRed),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        onPressed: () {
+                          _searchController.clear();
+                          _onQueryChanged('');
+                        },
+                        icon: const Icon(Icons.close, color: pulseMuted),
+                      ),
+                filled: true,
+                fillColor: pulseSurface,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide.none,
+                ),
+                isDense: true,
+              ),
+            ),
+          ),
+          Expanded(child: searching ? _searchResults() : _browse()),
+        ],
+      ),
+    );
+  }
+
+  Widget _searchResults() {
+    if (_searching) {
+      return Center(child: CircularProgressIndicator(color: pulseRed));
+    }
+    if (_searchError != null) {
+      return _DiscoverEmpty(
+        icon: Icons.cloud_off_rounded,
+        title: 'Search unavailable',
+        message: _searchError!,
+      );
+    }
+    if (_results.isEmpty) {
+      return _DiscoverEmpty(
+        icon: Icons.manage_search_rounded,
+        title: 'No results',
+        message: 'Try a different song, artist, or album.',
+      );
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(20, 6, 20, widget.bottomContentInset),
+      children: [
+        PulseSectionTitle(title: '${_results.length} results on YouTube'),
+        for (var index = 0; index < _results.length; index++)
+          _songEntry(
+            _results[index],
+            onTap: () => _playFrom(_results, _results[index], fromFeed: false),
+            onMore: () => _showTrackOptions(_results[index]),
+          ),
+      ],
+    );
+  }
+
+  Widget _browse() {
+    return ListView(
+      controller: _scrollController,
+      padding: EdgeInsets.fromLTRB(20, 4, 20, widget.bottomContentInset),
+      children: [
+        _endlessCard(),
+        const SizedBox(height: 22),
+        const PulseSectionTitle(title: 'Moods & genres'),
+        SizedBox(
+          height: 40,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _moods.length,
+            separatorBuilder: (context, index) => const SizedBox(width: 8),
+            itemBuilder: (context, index) => _MoodChip(
+              mood: _moods[index],
+              selected: _moodIndex == index,
+              onTap: () => unawaited(_loadMood(index)),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        const PulseSectionTitle(title: 'Trending on YouTube'),
+        SizedBox(height: 208, child: _trendingShelf()),
+        const SizedBox(height: 26),
+        PulseSectionTitle(
+          title: 'For you',
+          trailing: '${_feed.tracks.length} songs',
+        ),
+        if (_feed.tracks.isEmpty && _feedError != null)
+          _DiscoverEmpty(
+            icon: Icons.cloud_off_rounded,
+            title: 'Nothing to play yet',
+            message: _feedError!,
+          )
+        else if (_feed.tracks.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 30),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else
+          for (var index = 0; index < _feed.tracks.length; index++)
+            _songEntry(
+              _feed.tracks[index],
+              onTap: () =>
+                  _playFrom(_feed.tracks, _feed.tracks[index], fromFeed: true),
+              onMore: () => _showTrackOptions(_feed.tracks[index]),
+            ),
+        _feedFooter(),
+      ],
+    );
+  }
+
+  Widget _feedFooter() {
+    if (_feedError != null && _feed.tracks.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Center(
+          child: TextButton(
+            onPressed: () {
+              setState(() => _feedError = null);
+              unawaited(_loadMore());
+            },
+            child: const Text('Load more'),
+          ),
+        ),
+      );
+    }
+    if (_feed.tracks.isEmpty) return const SizedBox.shrink();
+    return const Padding(
+      padding: EdgeInsets.only(top: 18),
+      child: Center(
+        child: SizedBox(
+          width: 22,
+          height: 22,
+          child: CircularProgressIndicator(strokeWidth: 2.4),
+        ),
+      ),
+    );
+  }
+
+  Widget _endlessCard() {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            pulseRed.withValues(alpha: 0.9),
+            pulseRed.withValues(alpha: 0.55),
+            pulseSurface,
+          ],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: pulseRed.withValues(alpha: 0.28),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'ENDLESS MIX',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.6,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _moods[_moodIndex].label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'A never-ending, always-fresh queue that keeps loading as it plays.',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: _feed.tracks.isEmpty ? null : _playFeed,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('Play endless mix'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Icon(
+            Icons.all_inclusive_rounded,
+            color: Colors.white.withValues(alpha: 0.85),
+            size: 64,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _trendingShelf() {
+    if (_trendingLoading) {
+      return const Center(
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: CircularProgressIndicator(strokeWidth: 2.4),
+        ),
+      );
+    }
+    if (_trending.isEmpty) {
+      return const Center(
+        child: Text(
+          'Trending is unavailable right now.',
+          style: TextStyle(color: pulseMuted, fontSize: 12),
+        ),
+      );
+    }
+    return ListView.separated(
+      scrollDirection: Axis.horizontal,
+      itemCount: _trending.length,
+      separatorBuilder: (context, index) => const SizedBox(width: 12),
+      itemBuilder: (context, index) => _TrendingCard(
+        track: _trending[index],
+        isPlaying:
+            widget.isPlaying && widget.currentTrackId == _trending[index].id,
+        onTap: () => _playFrom(_trending, _trending[index], fromFeed: false),
+      ),
+    );
+  }
+
+  Widget _songEntry(
+    Track track, {
+    required VoidCallback onTap,
+    required VoidCallback onMore,
+  }) {
+    final isPlaying = widget.isPlaying && widget.currentTrackId == track.id;
+    if (widget.songDisplayStyle == SongDisplayStyle.cards) {
+      return PulseSongCard(
+        track: track,
+        isPlaying: isPlaying,
+        onTap: onTap,
+        onMore: onMore,
+        downloads: widget.handler.downloads,
+      );
+    }
+    return _DiscoverTrackTile(
+      track: track,
+      isPlaying: isPlaying,
+      onTap: onTap,
+      onMore: onMore,
+      downloads: widget.handler.downloads,
+    );
+  }
+}
+
+class _MoodChip extends StatelessWidget {
+  const _MoodChip({
+    required this.mood,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _Mood mood;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.transparent,
+    child: ChoiceChip(
+      avatar: Icon(
+        mood.icon,
+        size: 16,
+        color: selected ? Colors.white : pulseRed,
+      ),
+      label: Text(mood.label),
+      selected: selected,
+      onSelected: (_) => onTap(),
+      showCheckmark: false,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      backgroundColor: pulseSurface,
+      selectedColor: pulseRed,
+      side: BorderSide(color: selected ? pulseRed : pulseRaised),
+      labelStyle: TextStyle(
+        color: selected ? Colors.white : pulseMuted,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+}
+
+class _TrendingCard extends StatelessWidget {
+  const _TrendingCard({
+    required this.track,
+    required this.isPlaying,
+    required this.onTap,
+  });
+
+  final Track track;
+  final bool isPlaying;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 156,
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: PulseArtwork(
+                    size: 156,
+                    seed: track.id.hashCode,
+                    artworkUri: track.artworkUri,
+                    borderRadius: 16,
+                  ),
+                ),
+                Positioned(
+                  right: 8,
+                  bottom: 8,
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: pulseRed,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.3),
+                          blurRadius: 8,
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      isPlaying
+                          ? Icons.graphic_eq_rounded
+                          : Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: pulseText,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            track.artist,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: pulseMuted, fontSize: 11),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _DiscoverTrackTile extends StatelessWidget {
+  const _DiscoverTrackTile({
+    required this.track,
+    required this.isPlaying,
+    required this.onTap,
+    required this.onMore,
+    this.downloads,
+  });
+
+  final Track track;
+  final bool isPlaying;
+  final VoidCallback onTap;
+  final VoidCallback onMore;
+  final DownloadStore? downloads;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(15),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+          child: Row(
+            children: [
+              Stack(
+                children: [
+                  PulseArtwork(
+                    size: 54,
+                    seed: track.id.hashCode,
+                    artworkUri: track.artworkUri,
+                    borderRadius: 11,
+                  ),
+                  if (isPlaying)
+                    Positioned.fill(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.42),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Center(
+                          child: PulsePlayingIndicator(size: 16),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: pulseText,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      track.durationMs > 0
+                          ? '${track.artist}  •  ${_formatDuration(Duration(milliseconds: track.durationMs))}'
+                          : track.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: pulseMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              if (downloads != null)
+                PulseDownloadBadge(videoId: track.videoId, store: downloads!),
+              IconButton(
+                onPressed: onMore,
+                tooltip: 'More options',
+                icon: const Icon(Icons.more_vert, color: pulseMuted, size: 21),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _DiscoverEmpty extends StatelessWidget {
+  const _DiscoverEmpty({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 12),
+    child: Column(
+      children: [
+        Icon(icon, color: pulseRed, size: 32),
+        const SizedBox(height: 12),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: pulseText,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: pulseMuted, fontSize: 12, height: 1.5),
+        ),
+      ],
+    ),
+  );
+}
+
+String _formatDuration(Duration duration) {
+  final minutes = duration.inMinutes;
+  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return '$minutes:$seconds';
+}

@@ -1,0 +1,2394 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'models/track.dart';
+import 'screens/discover_screen.dart';
+import 'screens/equalizer_sheet.dart';
+import 'screens/music_screens.dart';
+import 'screens/video_screens.dart';
+import 'services/battery_service.dart';
+import 'services/equalizer_service.dart';
+import 'services/library_store.dart';
+import 'services/lyrics_service.dart';
+import 'services/media_catalog.dart';
+import 'services/music_handler.dart';
+import 'widgets/pulse_widgets.dart';
+
+class PulseApp extends StatelessWidget {
+  const PulseApp({super.key, required this.handler});
+
+  final PulseAudioHandler handler;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pulseThemePalette,
+    builder: (context, _) => MaterialApp(
+      title: 'Pulse',
+      debugShowCheckedModeBanner: false,
+      theme: pulseTheme(),
+      home: _PulseAppShell(handler: handler),
+    ),
+  );
+}
+
+class _PulseAppShell extends StatefulWidget {
+  const _PulseAppShell({required this.handler});
+
+  final PulseAudioHandler handler;
+
+  @override
+  State<_PulseAppShell> createState() => _PulseAppShellState();
+}
+
+class _PulseAppShellState extends State<_PulseAppShell>
+    with WidgetsBindingObserver {
+  static const _widgetChannel = MethodChannel('com.pulse/widget');
+
+  final _store = LibraryStore();
+  final _equalizer = PulseEqualizer();
+  final _mediaCatalog = MediaCatalog();
+  final _lyricsService = LyricsService();
+  List<Track> _tracks = [];
+  List<VideoTrack> _videos = [];
+  VideoWatchSnapshot? _videoWatchSnapshot;
+  Set<String> _favorites = {};
+  List<PulsePlaylist> _playlists = [];
+  int _tab = 0;
+  int _selectedNavIndex = 0;
+  StreamSubscription<MediaItem?>? _mediaItemSubscription;
+  StreamSubscription<PlaybackState>? _playbackStateSubscription;
+  StreamSubscription<Duration>? _positionSubscription;
+  StreamSubscription<int?>? _audioSessionSubscription;
+  StreamSubscription<bool>? _shuffleSubscription;
+  StreamSubscription<LoopMode>? _loopModeSubscription;
+  bool _loading = true;
+  bool _playbackRestoreAttempted = false;
+  bool _restoringPlayback = false;
+  int? _equalizerRestoredSessionId;
+  LibrarySortOption _sortOption = LibrarySortOption.recent;
+  SongDisplayStyle _songDisplayStyle = SongDisplayStyle.cards;
+  bool _showLikedOnly = false;
+  bool _showPlaylistsOnly = false;
+  bool _showDownloadsOnly = false;
+  int _lastSavedPositionBucket = -1;
+  int _lastVideoPositionBucket = -1;
+  String? _loadingError;
+  String? _mediaAccessMessage;
+  bool _playbackSaveUnavailable = false;
+  int _lastWidgetPositionSecond = -1;
+  MediaItem? _widgetMediaItem;
+  PlaybackState? _widgetPlaybackState;
+  Duration _widgetPosition = Duration.zero;
+  String? _widgetArtworkUri;
+  String? _widgetArtworkMediaUri;
+  Future<Uint8List?>? _widgetArtworkLoad;
+  Uint8List? _widgetArtwork;
+  int _widgetArtworkGeneration = 0;
+  bool _widgetArtworkNeedsUpdate = true;
+  final List<String> _diagnosticsEvents = [];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    pulseThemePalette.addListener(_onWidgetThemeChanged);
+    _mediaItemSubscription = widget.handler.mediaItem.listen((item) {
+      _widgetMediaItem = item;
+      _lastWidgetPositionSecond = -1;
+      unawaited(_updateHomeWidget());
+      if (item != null && !_restoringPlayback) {
+        unawaited(_persistPlaybackSnapshot());
+        unawaited(_restoreEqualizerSettings());
+      }
+    });
+    _playbackStateSubscription = widget.handler.playbackState.listen((state) {
+      _widgetPlaybackState = state;
+      unawaited(_updateHomeWidget());
+    });
+    _audioSessionSubscription = widget
+        .handler
+        .player
+        .androidAudioSessionIdStream
+        .listen((sessionId) {
+          if (sessionId != null && sessionId > 0) {
+            unawaited(_restoreEqualizerSettings());
+          }
+        });
+    _positionSubscription = widget.handler.player.positionStream.listen((
+      position,
+    ) {
+      _widgetPosition = position;
+      final second = position.inSeconds;
+      if (second != _lastWidgetPositionSecond) {
+        _lastWidgetPositionSecond = second;
+        unawaited(_updateHomeWidget());
+      }
+      final bucket = position.inSeconds ~/ 5;
+      if (bucket == _lastSavedPositionBucket) return;
+      _lastSavedPositionBucket = bucket;
+      unawaited(_persistPlaybackSnapshot());
+    });
+    _shuffleSubscription = widget.handler.player.shuffleModeEnabledStream
+        .listen((_) => unawaited(_persistPlaybackSnapshot()));
+    _loopModeSubscription = widget.handler.player.loopModeStream.listen(
+      (_) => unawaited(_persistPlaybackSnapshot()),
+    );
+    _scanMedia();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_persistPlaybackSnapshot());
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_persistPlaybackSnapshot());
+    WidgetsBinding.instance.removeObserver(this);
+    pulseThemePalette.removeListener(_onWidgetThemeChanged);
+    unawaited(_mediaItemSubscription?.cancel());
+    unawaited(_playbackStateSubscription?.cancel());
+    unawaited(_positionSubscription?.cancel());
+    unawaited(_audioSessionSubscription?.cancel());
+    unawaited(_shuffleSubscription?.cancel());
+    unawaited(_loopModeSubscription?.cancel());
+    _lyricsService.close();
+    super.dispose();
+  }
+
+  void _onWidgetThemeChanged() => unawaited(_updateHomeWidget());
+
+  String? _mediaItemArtworkMediaUri(MediaItem? item) =>
+      item?.extras?['path'] as String?;
+
+  Future<void> _updateHomeWidget() async {
+    if (!Platform.isAndroid) return;
+
+    final item = _widgetMediaItem;
+    final itemId = item?.id;
+    final artworkUri = item?.artUri?.toString();
+    final mediaUri = _mediaItemArtworkMediaUri(item);
+    if (artworkUri != _widgetArtworkUri || mediaUri != _widgetArtworkMediaUri) {
+      _widgetArtworkUri = artworkUri;
+      _widgetArtworkMediaUri = mediaUri;
+      _widgetArtworkGeneration++;
+      _widgetArtwork = null;
+      _widgetArtworkNeedsUpdate = true;
+      _widgetArtworkLoad = artworkUri == null && mediaUri == null
+          ? null
+          : _mediaCatalog.loadArtwork(
+              artworkUri,
+              mediaUri: mediaUri,
+              preferExactArtwork: true,
+            );
+    }
+
+    final artworkGeneration = _widgetArtworkGeneration;
+    final artworkLoad = _widgetArtworkLoad;
+    if (artworkLoad != null) {
+      try {
+        final artwork = await artworkLoad;
+        if (_widgetArtworkGeneration != artworkGeneration ||
+            _widgetMediaItem?.id != itemId ||
+            _widgetMediaItem?.artUri?.toString() != artworkUri ||
+            _mediaItemArtworkMediaUri(_widgetMediaItem) != mediaUri) {
+          return;
+        }
+        _widgetArtwork = artwork;
+        _widgetArtworkLoad = null;
+        _widgetArtworkNeedsUpdate = true;
+      } on PlatformException catch (error) {
+        if (_widgetArtworkGeneration != artworkGeneration ||
+            _widgetMediaItem?.id != itemId ||
+            _widgetMediaItem?.artUri?.toString() != artworkUri ||
+            _mediaItemArtworkMediaUri(_widgetMediaItem) != mediaUri) {
+          return;
+        }
+        debugPrint(
+          'Pulse could not load artwork for the home-screen widget: '
+          '${error.message}',
+        );
+        _widgetArtwork = null;
+        _widgetArtworkLoad = null;
+        _widgetArtworkNeedsUpdate = true;
+      }
+    }
+    if (_widgetArtworkGeneration != artworkGeneration ||
+        _widgetMediaItem?.id != itemId ||
+        _widgetMediaItem?.artUri?.toString() != artworkUri ||
+        _mediaItemArtworkMediaUri(_widgetMediaItem) != mediaUri) {
+      return;
+    }
+
+    final playbackState = _widgetPlaybackState;
+    final repeatMode = switch (playbackState?.repeatMode) {
+      AudioServiceRepeatMode.one => 1,
+      AudioServiceRepeatMode.all || AudioServiceRepeatMode.group => 2,
+      _ => 0,
+    };
+    try {
+      await _widgetChannel.invokeMethod<void>('update', {
+        'title': item?.title ?? '',
+        'artist': item?.artist ?? '',
+        'artworkUri': artworkUri,
+        'artwork': _widgetArtworkNeedsUpdate ? _widgetArtwork : null,
+        'artworkChanged': _widgetArtworkNeedsUpdate,
+        'playing': playbackState?.playing ?? false,
+        'shuffle':
+            playbackState?.shuffleMode == AudioServiceShuffleMode.all ||
+            playbackState?.shuffleMode == AudioServiceShuffleMode.group,
+        'repeat': repeatMode,
+        'position': _widgetPosition.inMilliseconds,
+        'duration': item?.duration?.inMilliseconds ?? 0,
+        'accent': pulseRed.toARGB32(),
+      });
+      if (_widgetArtworkGeneration == artworkGeneration &&
+          _widgetMediaItem?.id == itemId) {
+        _widgetArtworkNeedsUpdate = false;
+      }
+    } on PlatformException catch (error) {
+      debugPrint(
+        'Pulse could not update the home-screen widget: ${error.message}',
+      );
+    } on MissingPluginException catch (error) {
+      debugPrint('Pulse widget bridge is unavailable: ${error.message}');
+    }
+  }
+
+  Future<void> _scanMedia() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _loadingError = null;
+      });
+    }
+    try {
+      final sdkInt = await _mediaCatalog.androidSdkInt;
+      var hasAudioAccess = false;
+      var hasVideoAccess = false;
+      if (sdkInt >= 33) {
+        final permissions = await [
+          Permission.audio,
+          Permission.videos,
+        ].request();
+        final audioStatus = permissions[Permission.audio];
+        final videoStatus = permissions[Permission.videos];
+        hasAudioAccess = audioStatus?.isGranted ?? false;
+        hasVideoAccess =
+            videoStatus?.isGranted == true || videoStatus?.isLimited == true;
+      } else if (sdkInt > 0) {
+        final status = await Permission.storage.request();
+        hasAudioAccess = status.isGranted;
+        hasVideoAccess = status.isGranted;
+      }
+
+      final values = await Future.wait<Object?>([
+        if (hasAudioAccess)
+          _mediaCatalog.scanAudio()
+        else
+          Future.value(<Track>[]),
+        if (hasVideoAccess)
+          _mediaCatalog.scanVideos()
+        else
+          Future.value(<VideoTrack>[]),
+        _store.loadFavorites(),
+        _store.loadPlaylists(),
+        _store.loadLibrarySort(),
+        _store.loadThemePreferences(),
+        _store.loadVideoWatchSnapshot(),
+        _store.loadSongDisplayStyle(),
+      ]);
+      if (!mounted) return;
+      final sortOption = _librarySortOptionFrom(values[4] as String?);
+      final themePreferences = values[5] as ThemePreferences;
+      final videoWatchSnapshot = values[6] as VideoWatchSnapshot?;
+      final songDisplayStyle = _songDisplayStyleFrom(values[7] as String?);
+      pulseThemePalette.update(
+        accentIndex: themePreferences.accentIndex,
+        blackBackground: themePreferences.blackBackground,
+      );
+      setState(() {
+        _tracks = values[0] as List<Track>;
+        _videos = values[1] as List<VideoTrack>;
+        _videoWatchSnapshot = videoWatchSnapshot;
+        _favorites = values[2] as Set<String>;
+        _playlists = values[3] as List<PulsePlaylist>;
+        _sortOption = sortOption;
+        _songDisplayStyle = songDisplayStyle;
+        _loading = false;
+        _loadingError = null;
+        _mediaAccessMessage = sdkInt == 0
+            ? 'Device media scanning is available on Android.'
+            : !hasAudioAccess && !hasVideoAccess
+            ? 'Allow media access so Pulse can scan music and videos on your device.'
+            : !hasAudioAccess
+            ? 'Allow audio access to scan music on your device.'
+            : !hasVideoAccess
+            ? 'Allow video access to show your videos.'
+            : null;
+      });
+      if (hasAudioAccess && !_playbackRestoreAttempted) {
+        _playbackRestoreAttempted = true;
+        await _restoreLastPlayback();
+      }
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingError = error.message ?? 'Pulse could not scan device media.';
+      });
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingError =
+            'Pulse could not read saved library, playback, or video progress data: ${error.message}';
+      });
+    }
+  }
+
+  Future<void> _restoreLastPlayback() async {
+    if (widget.handler.queuedTracks.isNotEmpty) return;
+    final snapshot = await _store.loadPlaybackSnapshot();
+    if (snapshot == null) return;
+
+    final availableTracks = {for (final track in _tracks) track.id: track};
+    final restoredTracks = <Track>[];
+    for (final savedTrack in snapshot.tracks) {
+      final availableTrack = availableTracks[savedTrack.id];
+      if (availableTrack == null) continue;
+      restoredTracks.add(
+        Track(
+          id: availableTrack.id,
+          title: availableTrack.title,
+          artist: availableTrack.artist,
+          path: availableTrack.path,
+          durationMs: availableTrack.durationMs > 0
+              ? availableTrack.durationMs
+              : savedTrack.durationMs,
+          artworkUri: availableTrack.artworkUri ?? savedTrack.artworkUri,
+          videoId: availableTrack.videoId,
+        ),
+      );
+    }
+
+    final currentTrackId = snapshot.tracks[snapshot.currentIndex].id;
+    final currentIndex = restoredTracks.indexWhere(
+      (track) => track.id == currentTrackId,
+    );
+    if (currentIndex < 0) return;
+    final durationMs = restoredTracks[currentIndex].durationMs;
+    final position =
+        durationMs > 0 && snapshot.position.inMilliseconds >= durationMs
+        ? Duration(milliseconds: durationMs - 1)
+        : snapshot.position;
+
+    _restoringPlayback = true;
+    try {
+      await widget.handler.restoreTracks(
+        restoredTracks,
+        currentIndex,
+        initialPosition: position,
+        shuffleEnabled: snapshot.shuffleEnabled,
+        loopMode: switch (snapshot.repeatMode) {
+          'one' => LoopMode.one,
+          'all' => LoopMode.all,
+          _ => LoopMode.off,
+        },
+      );
+      _lastSavedPositionBucket = position.inSeconds ~/ 5;
+      unawaited(_restoreEqualizerSettings());
+    } on PlayerException catch (error) {
+      _showMessage('Could not restore the last track: ${error.message}');
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not restore the last track.');
+    } finally {
+      _restoringPlayback = false;
+    }
+  }
+
+  Future<void> _restoreEqualizerSettings() async {
+    final audioSessionId = widget.handler.player.androidAudioSessionId;
+    if (!widget.handler.equalizerSupported ||
+        widget.handler.player.currentIndex == null ||
+        audioSessionId == null ||
+        audioSessionId <= 0 ||
+        _equalizerRestoredSessionId == audioSessionId) {
+      return;
+    }
+    _equalizerRestoredSessionId = audioSessionId;
+    try {
+      final settings = await _store.loadEqualizerSettings();
+      if (settings.enabled == null && settings.gains.isEmpty) return;
+      final parameters = await _equalizer.getParameters(audioSessionId);
+      for (final band in parameters.bands) {
+        final savedGain =
+            settings.gains[band.centerFrequency.toStringAsFixed(3)];
+        if (savedGain == null) continue;
+        await _equalizer.setBandGain(
+          audioSessionId: audioSessionId,
+          bandIndex: band.index,
+          gain: savedGain
+              .clamp(parameters.minDecibels, parameters.maxDecibels)
+              .toDouble(),
+        );
+      }
+      if (settings.enabled != null) {
+        await _equalizer.setEnabled(audioSessionId, settings.enabled!);
+      }
+    } on FormatException catch (error) {
+      _showMessage('Saved equalizer settings are invalid: ${error.message}');
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not restore equalizer settings.');
+    } on PlayerException catch (error) {
+      _showMessage(error.message ?? 'Could not restore equalizer settings.');
+    }
+  }
+
+  Future<void> _persistPlaybackSnapshot() async {
+    if (_restoringPlayback) return;
+    final queuedTracks = widget.handler.queuedTracks;
+    final currentIndex = widget.handler.currentIndex;
+    if (queuedTracks.isEmpty ||
+        currentIndex == null ||
+        currentIndex < 0 ||
+        currentIndex >= queuedTracks.length) {
+      return;
+    }
+
+    final tracks = List<Track>.from(queuedTracks);
+    final duration = widget.handler.player.duration;
+    final currentTrack = tracks[currentIndex];
+    if (duration != null && duration.inMilliseconds > currentTrack.durationMs) {
+      tracks[currentIndex] = Track(
+        id: currentTrack.id,
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        path: currentTrack.path,
+        durationMs: duration.inMilliseconds,
+        artworkUri: currentTrack.artworkUri,
+        videoId: currentTrack.videoId,
+      );
+    }
+    final position = widget.handler.player.position;
+    final repeatMode = switch (widget.handler.player.loopMode) {
+      LoopMode.one => 'one',
+      LoopMode.all => 'all',
+      LoopMode.off => 'off',
+    };
+    _lastSavedPositionBucket = position.inSeconds ~/ 5;
+    const savedQueueLimit = 100;
+    final firstSavedIndex = tracks.length > savedQueueLimit
+        ? (currentIndex - savedQueueLimit ~/ 2)
+              .clamp(0, tracks.length - savedQueueLimit)
+              .toInt()
+        : 0;
+    final lastSavedIndex = (firstSavedIndex + savedQueueLimit)
+        .clamp(0, tracks.length)
+        .toInt();
+    try {
+      await _store.savePlaybackSnapshot(
+        tracks: tracks.sublist(firstSavedIndex, lastSavedIndex),
+        currentIndex: currentIndex - firstSavedIndex,
+        position: position,
+        shuffleEnabled: widget.handler.player.shuffleModeEnabled,
+        repeatMode: repeatMode,
+      );
+      _playbackSaveUnavailable = false;
+    } on PlatformException catch (error) {
+      if (!_playbackSaveUnavailable) {
+        _showMessage(error.message ?? 'Could not save playback progress.');
+        _playbackSaveUnavailable = true;
+      }
+    }
+  }
+
+  LibrarySortOption _librarySortOptionFrom(String? value) {
+    if (value == null) return LibrarySortOption.recent;
+    for (final option in LibrarySortOption.values) {
+      if (option.name == value) return option;
+    }
+    throw const FormatException('Saved library sort option is invalid.');
+  }
+
+  Future<void> _setSortOption(LibrarySortOption option) async {
+    setState(() => _sortOption = option);
+    try {
+      await _store.saveLibrarySort(option.name);
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not save library sort settings.');
+    }
+  }
+
+  SongDisplayStyle _songDisplayStyleFrom(String? value) {
+    if (value == null) return SongDisplayStyle.cards;
+    for (final style in SongDisplayStyle.values) {
+      if (style.name == value) return style;
+    }
+    throw const FormatException('Saved song display style is invalid.');
+  }
+
+  Future<void> _setSongDisplayStyle(SongDisplayStyle style) async {
+    setState(() => _songDisplayStyle = style);
+    try {
+      await _store.saveSongDisplayStyle(style.name);
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not save song display settings.');
+    }
+  }
+
+  Future<void> _playTrack(Track track, List<Track> queue) async {
+    try {
+      await _requestNotificationPermission();
+      final actualQueue = queue.isEmpty ? [track] : queue;
+      final index = actualQueue.indexWhere(
+        (candidate) => candidate.id == track.id,
+      );
+      await widget.handler.playTracks(actualQueue, index < 0 ? 0 : index);
+      if (mounted) setState(() => _tab = 3);
+    } on PlayerException catch (error) {
+      _logDiagnosticEvent(
+        'play "${track.id}" failed: code=${error.code} '
+        'index=${error.index} ${error.message}',
+      );
+      _showMessage('Could not play "${track.title}": ${error.message}');
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Playback could not be started.');
+    }
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    if (!Platform.isAndroid) return;
+    var status = await Permission.notification.status;
+    if (status.isGranted) return;
+    if (!status.isPermanentlyDenied) {
+      status = await Permission.notification.request();
+    }
+    if (!status.isGranted && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Playback works, but Android has blocked Pulse notifications.',
+            ),
+            action: SnackBarAction(
+              label: 'Settings',
+              onPressed: () => openAppSettings(),
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _toggleFavorite(String id) async {
+    final updated = Set<String>.from(_favorites);
+    if (!updated.add(id)) updated.remove(id);
+    try {
+      await _store.saveFavorites(updated);
+      if (mounted) setState(() => _favorites = updated);
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not save your liked songs.');
+    }
+  }
+
+  Future<void> _playVideo(VideoTrack video) =>
+      _openVideo(video, initialPosition: Duration.zero);
+
+  Future<void> _resumeVideo(VideoTrack video, Duration position) =>
+      _openVideo(video, initialPosition: position);
+
+  Future<void> _openVideo(
+    VideoTrack video, {
+    required Duration initialPosition,
+  }) async {
+    _lastVideoPositionBucket = -1;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => LocalVideoPlayerScreen(
+          video: video,
+          videos: _videos,
+          onPlayVideo: _playVideo,
+          initialPosition: initialPosition,
+          onPositionChanged: (position) =>
+              _updateVideoProgress(video, position),
+        ),
+      ),
+    );
+  }
+
+  void _updateVideoProgress(VideoTrack video, Duration position) {
+    if (position <= Duration.zero) return;
+    final bucket = position.inSeconds ~/ 5;
+    if (bucket == _lastVideoPositionBucket) return;
+    _lastVideoPositionBucket = bucket;
+    final completed =
+        video.durationMs > 0 &&
+        video.durationMs - position.inMilliseconds <= 15000;
+    if (mounted) {
+      setState(() {
+        _videoWatchSnapshot = completed
+            ? null
+            : VideoWatchSnapshot(videoId: video.id, position: position);
+      });
+    }
+    unawaited(_saveVideoProgress(video, position));
+  }
+
+  Future<void> _saveVideoProgress(VideoTrack video, Duration position) async {
+    try {
+      await _store.saveVideoWatchSnapshot(video: video, position: position);
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not save video progress.');
+    }
+  }
+
+  Future<void> _createPlaylist() async {
+    await _createPlaylistAndReturn();
+  }
+
+  Future<PulsePlaylist?> _createPlaylistAndReturn() async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => const _CreatePlaylistDialog(),
+    );
+    if (!mounted || name == null) return null;
+    final playlist = PulsePlaylist(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      name: name,
+      trackIds: const [],
+    );
+    final updated = [playlist, ..._playlists];
+    try {
+      await _store.savePlaylists(updated);
+      if (mounted) {
+        setState(() => _playlists = updated);
+        _showMessage('Playlist "$name" created.');
+      }
+      return playlist;
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not save the playlist.');
+      return null;
+    }
+  }
+
+  Future<void> _addToPlaylist(Track track) async {
+    if (_playlists.isEmpty) {
+      final created = await _createPlaylistAndReturn();
+      if (created == null || !mounted) return;
+      await _appendToPlaylist(track, created);
+      return;
+    }
+    final selection = await showModalBottomSheet<Object>(
+      context: context,
+      backgroundColor: pulseSurface,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(18),
+          children: [
+            const Text(
+              'Add to playlist',
+              style: TextStyle(
+                color: pulseText,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (final playlist in _playlists)
+              ListTile(
+                leading: Icon(Icons.queue_music, color: pulseRed),
+                title: Text(playlist.name),
+                subtitle: Text('${playlist.trackIds.length} tracks'),
+                onTap: () => Navigator.pop(context, playlist),
+              ),
+            ListTile(
+              leading: Icon(Icons.add, color: pulseRed),
+              title: const Text('Create playlist'),
+              onTap: () => Navigator.pop(context, 'create'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final selected = selection == 'create'
+        ? await _createPlaylistAndReturn()
+        : selection is PulsePlaylist
+        ? selection
+        : null;
+    if (selected == null || !mounted) return;
+    await _appendToPlaylist(track, selected);
+  }
+
+  Future<void> _appendToPlaylist(Track track, PulsePlaylist playlist) async {
+    final index = _playlists.indexWhere((item) => item.id == playlist.id);
+    if (index < 0) return;
+    final updated = [..._playlists];
+    final current = updated[index];
+    if (current.trackIds.contains(track.id)) {
+      _showMessage('Already in "${current.name}".');
+      return;
+    }
+    updated[index] = PulsePlaylist(
+      id: current.id,
+      name: current.name,
+      trackIds: [...current.trackIds, track.id],
+    );
+    try {
+      await _store.savePlaylists(updated);
+      if (mounted) {
+        setState(() => _playlists = updated);
+        _showMessage('Added to "${current.name}".');
+      }
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not update the playlist.');
+    }
+  }
+
+  Future<void> _showTrackOptions(Track track) async {
+    final isDownload = track.downloadPath != null;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: pulseSurface,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isDownload) ...[
+              ListTile(
+                leading: Icon(Icons.playlist_play, color: pulseRed),
+                title: const Text('Play next'),
+                onTap: () => Navigator.pop(context, 'next'),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.download_for_offline_outlined,
+                  color: pulseMuted,
+                ),
+                title: const Text('Remove download'),
+                onTap: () => Navigator.pop(context, 'remove-download'),
+              ),
+            ] else ...[
+              ListTile(
+                leading: Icon(
+                  _favorites.contains(track.id)
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  color: pulseRed,
+                ),
+                title: Text(
+                  _favorites.contains(track.id)
+                      ? 'Remove from Liked Songs'
+                      : 'Add to Liked Songs',
+                ),
+                onTap: () => Navigator.pop(context, 'favorite'),
+              ),
+              ListTile(
+                leading: Icon(Icons.playlist_play, color: pulseRed),
+                title: const Text('Play next'),
+                onTap: () => Navigator.pop(context, 'next'),
+              ),
+              ListTile(
+                leading: Icon(Icons.queue_music, color: pulseRed),
+                title: const Text('Add to playlist'),
+                onTap: () => Navigator.pop(context, 'playlist'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.share_outlined, color: pulseMuted),
+                title: const Text('Share audio file'),
+                onTap: () => Navigator.pop(context, 'share'),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.notifications_active_outlined,
+                  color: pulseMuted,
+                ),
+                title: const Text('Set as ringtone'),
+                onTap: () => Navigator.pop(context, 'ringtone'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.alarm_outlined, color: pulseMuted),
+                title: const Text('Set as alarm sound'),
+                onTap: () => Navigator.pop(context, 'alarm'),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.notifications_outlined,
+                  color: pulseMuted,
+                ),
+                title: const Text('Set as notification sound'),
+                onTap: () => Navigator.pop(context, 'notification'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: pulseMuted),
+                title: const Text('Delete from device'),
+                onTap: () => Navigator.pop(context, 'delete'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (action == 'favorite') await _toggleFavorite(track.id);
+    if (action == 'next') await _playNext(track);
+    if (action == 'remove-download') {
+      final videoId = track.videoId;
+      if (videoId != null) {
+        try {
+          await widget.handler.downloads.remove(videoId);
+          if (mounted) {
+            setState(() {});
+            _showMessage('Removed download of "${track.title}".');
+          }
+        } catch (_) {
+          _showMessage('Could not remove the download.');
+        }
+      }
+    }
+    if (action == 'playlist') await _addToPlaylist(track);
+    if (action == 'delete') await _confirmDeleteTrack(track);
+    if (action == 'share') {
+      try {
+        await _mediaCatalog.shareAudio(track);
+      } on PlatformException catch (error) {
+        _showMessage(error.message ?? 'Could not share the audio file.');
+      } on UnsupportedError catch (error) {
+        _showMessage(error.message?.toString() ?? 'Sharing is not supported.');
+      }
+    }
+    if (action == 'ringtone' || action == 'alarm' || action == 'notification') {
+      final name = switch (action) {
+        'ringtone' => 'ringtone',
+        'alarm' => 'alarm sound',
+        _ => 'notification sound',
+      };
+      try {
+        final updated = await _mediaCatalog.setAsSystemSound(track, action!);
+        _showMessage(
+          updated
+              ? 'Set "${track.title}" as the $name.'
+              : 'Allow Pulse to modify system settings to set a $name.',
+        );
+      } on PlatformException catch (error) {
+        _showMessage(error.message ?? 'Could not set the $name.');
+      } on UnsupportedError catch (error) {
+        _showMessage(
+          error.message?.toString() ?? 'System sounds are not supported.',
+        );
+      }
+    }
+  }
+
+  Future<void> _playNext(Track track) async {
+    try {
+      await _requestNotificationPermission();
+      final currentIndex = widget.handler.currentIndex;
+      final queuedTracks = widget.handler.queuedTracks;
+      if (currentIndex != null &&
+          currentIndex < queuedTracks.length &&
+          queuedTracks[currentIndex].id == track.id) {
+        _showMessage('"${track.title}" is already playing.');
+        return;
+      }
+      await widget.handler.playNext(track);
+      _showMessage('"${track.title}" will play next.');
+    } on PlayerException catch (error) {
+      _showMessage('Could not queue "${track.title}": ${error.message}');
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not queue the track.');
+    } on StateError catch (error) {
+      _showMessage(error.message);
+    }
+  }
+
+  Future<void> _confirmDeleteTrack(Track track) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete from device?'),
+        content: Text(
+          '"${track.title}" will be deleted from your device. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final deleted = await _mediaCatalog.deleteAudio(track);
+      if (!mounted) return;
+      if (!deleted) {
+        _showMessage('Deletion was cancelled.');
+        return;
+      }
+
+      final updatedFavorites = Set<String>.from(_favorites)..remove(track.id);
+      final updatedPlaylists = _playlists
+          .map(
+            (playlist) => PulsePlaylist(
+              id: playlist.id,
+              name: playlist.name,
+              trackIds: playlist.trackIds
+                  .where((id) => id != track.id)
+                  .toList(),
+            ),
+          )
+          .toList();
+      setState(() {
+        _tracks = _tracks.where((item) => item.id != track.id).toList();
+        _favorites = updatedFavorites;
+        _playlists = updatedPlaylists;
+      });
+
+      String? queueError;
+      try {
+        await widget.handler.removeFromQueue(track.id);
+      } on PlayerException catch (error) {
+        queueError = error.message;
+      } on PlatformException catch (error) {
+        queueError = error.message;
+      }
+
+      String? libraryError;
+      try {
+        await Future.wait([
+          _store.saveFavorites(updatedFavorites),
+          _store.savePlaylists(updatedPlaylists),
+        ]);
+      } on PlatformException catch (error) {
+        libraryError = error.message;
+      }
+      if (!mounted) return;
+      if (queueError != null) {
+        _showMessage(
+          '"${track.title}" was deleted, but the playback queue could not be updated: $queueError',
+        );
+        return;
+      }
+      if (libraryError != null) {
+        _showMessage(
+          '"${track.title}" was deleted, but library changes could not be saved: $libraryError',
+        );
+        return;
+      }
+      _showMessage('"${track.title}" deleted from your device.');
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not delete the track.');
+    }
+  }
+
+  Future<void> _showPlaylist(PulsePlaylist playlist) async {
+    final playlistTracks = playlist.trackIds
+        .map((id) {
+          for (final track in _tracks) {
+            if (track.id == id) return track;
+          }
+          return null;
+        })
+        .whereType<Track>()
+        .toList();
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: pulseBackground,
+      builder: (context) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.72,
+          maxChildSize: 0.92,
+          builder: (context, scrollController) => ListView(
+            controller: scrollController,
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      playlist.name,
+                      style: const TextStyle(
+                        color: pulseText,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Play playlist',
+                    onPressed: playlistTracks.isEmpty
+                        ? null
+                        : () {
+                            Navigator.pop(context, 'play');
+                            _playTrack(playlistTracks.first, playlistTracks);
+                          },
+                    icon: Icon(Icons.play_circle, color: pulseRed),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete playlist',
+                    onPressed: () => Navigator.pop(context, 'delete'),
+                    icon: const Icon(Icons.delete_outline, color: pulseMuted),
+                  ),
+                ],
+              ),
+              Text(
+                '${playlistTracks.length} ${playlistTracks.length == 1 ? 'track' : 'tracks'}',
+                style: const TextStyle(color: pulseMuted, fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              if (playlistTracks.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 30),
+                  child: Text(
+                    'Add tracks using the more options menu.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: pulseMuted),
+                  ),
+                )
+              else
+                for (var index = 0; index < playlistTracks.length; index++)
+                  if (_songDisplayStyle == SongDisplayStyle.cards)
+                    PulseSongCard(
+                      track: playlistTracks[index],
+                      isPlaying:
+                          (_widgetPlaybackState?.playing ?? false) &&
+                          _widgetMediaItem?.id == playlistTracks[index].id,
+                      onTap: () =>
+                          _playTrack(playlistTracks[index], playlistTracks),
+                      onMore: () => _showTrackOptions(playlistTracks[index]),
+                    )
+                  else
+                    PulseTrackTile(
+                      track: playlistTracks[index],
+                      index: index,
+                      isPlaying:
+                          (_widgetPlaybackState?.playing ?? false) &&
+                          _widgetMediaItem?.id == playlistTracks[index].id,
+                      onTap: () =>
+                          _playTrack(playlistTracks[index], playlistTracks),
+                      onMore: () => _showTrackOptions(playlistTracks[index]),
+                    ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == 'delete') {
+      final updated = _playlists
+          .where((item) => item.id != playlist.id)
+          .toList();
+      try {
+        await _store.savePlaylists(updated);
+        if (mounted) {
+          setState(() => _playlists = updated);
+          _showMessage('Playlist deleted.');
+        }
+      } on PlatformException catch (error) {
+        _showMessage(error.message ?? 'Could not delete the playlist.');
+      }
+    }
+  }
+
+  Future<void> _showQueue() async {
+    final currentId = (await widget.handler.mediaItem.first)?.id;
+    final queue = widget.handler.queuedTracks;
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: pulseBackground,
+      builder: (context) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          maxChildSize: 0.9,
+          builder: (context, controller) => ListView(
+            controller: controller,
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            children: [
+              const Text(
+                'Up next',
+                style: TextStyle(
+                  color: pulseText,
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              for (var index = 0; index < queue.length; index++)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    queue[index].id == currentId
+                        ? Icons.graphic_eq
+                        : Icons.music_note,
+                    color: queue[index].id == currentId ? pulseRed : pulseMuted,
+                  ),
+                  title: Text(
+                    queue[index].title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: pulseText),
+                  ),
+                  subtitle: Text(
+                    queue[index].artist,
+                    style: const TextStyle(color: pulseMuted),
+                  ),
+                  onTap: () {
+                    Navigator.pop(context);
+                    widget.handler.skipToQueueItem(index);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    _logDiagnosticEvent('ui: $message');
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _logDiagnosticEvent(String message) {
+    _diagnosticsEvents.add('${DateTime.now().toIso8601String()} $message');
+    if (_diagnosticsEvents.length > 60) _diagnosticsEvents.removeAt(0);
+  }
+
+  Future<String> _buildDiagnostics() async {
+    final buffer = StringBuffer()
+      ..writeln('Pulse diagnostics')
+      ..writeln('captured: ${DateTime.now().toIso8601String()}');
+    try {
+      final info = await PackageInfo.fromPlatform();
+      buffer.writeln(
+        'app: ${info.version}+${info.buildNumber} (${info.packageName})',
+      );
+    } catch (error) {
+      buffer.writeln('app: unavailable ($error)');
+    }
+    buffer
+      ..writeln(
+        'os: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
+      )
+      ..writeln(
+        'library: ${_tracks.length} audio, ${_videos.length} video, '
+        '${_favorites.length} liked, ${_playlists.length} playlists',
+      );
+    try {
+      buffer.writeln('androidSdk: ${await _mediaCatalog.androidSdkInt}');
+    } catch (_) {}
+    if (Platform.isAndroid) {
+      const permissions = {
+        'audio': Permission.audio,
+        'video': Permission.videos,
+        'notification': Permission.notification,
+      };
+      for (final entry in permissions.entries) {
+        try {
+          buffer.writeln(
+            'permission.${entry.key}: ${(await entry.value.status).name}',
+          );
+        } catch (_) {}
+      }
+      try {
+        buffer.writeln(
+          'batteryOptimization: '
+          '${await BatteryService.isIgnoringOptimizations() ? 'unrestricted' : 'restricted'}',
+        );
+      } catch (_) {}
+    }
+    final item = _widgetMediaItem;
+    final state = _widgetPlaybackState;
+    buffer
+      ..writeln(
+        'playback: ${item == null ? 'idle' : '"${item.title}" by ${item.artist ?? 'unknown'}'}',
+      )
+      ..writeln(
+        'queue: ${widget.handler.queuedTracks.length} tracks, '
+        'index ${widget.handler.currentIndex}',
+      )
+      ..writeln(
+        'state: playing=${state?.playing}, '
+        'processing=${state?.processingState}, position=$_widgetPosition',
+      );
+    void section(String title, List<String> lines) {
+      if (lines.isEmpty) return;
+      buffer
+        ..writeln()
+        ..writeln('[$title]');
+      for (final line in lines) {
+        buffer.writeln(line);
+      }
+    }
+
+    section('events', _diagnosticsEvents);
+    section('player', widget.handler.diagnostics);
+    section('youtube', widget.handler.youtube.diagnostics);
+    return buffer.toString();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      canPop: _tab == 0,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _tab != 0) {
+          setState(() {
+            _tab = 0;
+            _showLikedOnly = false;
+            _showDownloadsOnly = false;
+            _selectedNavIndex = 0;
+          });
+        }
+      },
+      child: Scaffold(
+        body: _loading
+            ? Center(child: CircularProgressIndicator(color: pulseRed))
+            : _loadingError != null
+            ? _loadErrorView()
+            : Column(
+                children: [
+                  Expanded(
+                    child: StreamBuilder<MediaItem?>(
+                      stream: widget.handler.mediaItem,
+                      builder: (context, mediaSnapshot) {
+                        final showMiniPlayer =
+                            _tab != 3 && mediaSnapshot.data != null;
+                        final bottomContentInset = showMiniPlayer
+                            ? 104.0
+                            : 28.0;
+                        return StreamBuilder<PlaybackState>(
+                          stream: widget.handler.playbackState,
+                          builder: (context, playbackSnapshot) {
+                            return Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: _mainScreens(
+                                    bottomContentInset,
+                                    mediaSnapshot.data?.id,
+                                    playbackSnapshot.data?.playing ?? false,
+                                  ),
+                                ),
+                                if (_mediaAccessMessage != null)
+                                  Positioned(
+                                    left: 14,
+                                    right: 14,
+                                    bottom: showMiniPlayer ? 88 : 8,
+                                    child: _mediaAccessBanner(),
+                                  ),
+                                if (showMiniPlayer)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    child: PulseMiniPlayer(
+                                      handler: widget.handler,
+                                      onOpen: () => setState(() => _tab = 3),
+                                      isFavorite: (id) =>
+                                          _favorites.contains(id),
+                                      onFavorite: _toggleFavorite,
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  _bottomNavigation(),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _mainScreens(
+    double bottomContentInset,
+    String? currentTrackId,
+    bool isPlaying,
+  ) => IndexedStack(
+    index: _tab,
+    children: [
+      HomeScreen(
+        tracks: _tracks,
+        playlists: _playlists,
+        onPlay: _playTrack,
+        onScan: _scanMedia,
+        onSearch: () => setState(() => _tab = 1),
+        onOpenSettings: _openSettings,
+        onOpenLibrary: () => setState(() {
+          _showLikedOnly = false;
+          _showPlaylistsOnly = true;
+          _showDownloadsOnly = false;
+          _selectedNavIndex = 1;
+          _tab = 2;
+        }),
+        onOpenLiked: () => setState(() {
+          _showLikedOnly = true;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _selectedNavIndex = 3;
+          _tab = 2;
+        }),
+        onOpenDownloads: () => setState(() {
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = true;
+          _selectedNavIndex = 1;
+          _tab = 2;
+        }),
+        onOpenVideos: () => setState(() {
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _selectedNavIndex = 4;
+          _tab = 4;
+        }),
+        onCreatePlaylist: _createPlaylist,
+        onPlaylistTap: _showPlaylist,
+        onMore: _showTrackOptions,
+        currentTrackId: currentTrackId,
+        isPlaying: isPlaying,
+        songDisplayStyle: _songDisplayStyle,
+        bottomContentInset: bottomContentInset,
+      ),
+      SearchScreen(
+        tracks: _tracks,
+        onPlay: _playTrack,
+        onMore: _showTrackOptions,
+        onOpenSettings: _openSettings,
+        currentTrackId: currentTrackId,
+        isPlaying: isPlaying,
+        songDisplayStyle: _songDisplayStyle,
+        bottomContentInset: bottomContentInset,
+      ),
+      AnimatedBuilder(
+        animation: widget.handler.downloads,
+        builder: (context, _) => LibraryScreen(
+          tracks: _tracks,
+          favorites: _favorites,
+          playlists: _playlists,
+          showPlaylistsOnly: _showPlaylistsOnly,
+          showLiked: _showLikedOnly,
+          showDownloads: _showDownloadsOnly,
+          downloads: widget.handler.downloads.downloadedTracks(),
+          downloadStore: widget.handler.downloads,
+          onToggleLiked: _toggleLikedFilter,
+          onPlay: _playTrack,
+          onCreatePlaylist: _createPlaylist,
+          onPlaylistTap: _showPlaylist,
+          onMore: _showTrackOptions,
+          sortOption: _sortOption,
+          onSortChanged: _setSortOption,
+          onSearch: () => setState(() => _tab = 1),
+          onOpenSettings: _openSettings,
+          currentTrackId: currentTrackId,
+          isPlaying: isPlaying,
+          songDisplayStyle: _songDisplayStyle,
+          bottomContentInset: bottomContentInset,
+        ),
+      ),
+      NowPlayingScreen(
+        key: ValueKey(_tab == 3),
+        handler: widget.handler,
+        tracks: _tracks,
+        favorites: _favorites,
+        onFavorite: _toggleFavorite,
+        onScan: _scanMedia,
+        onQueue: _showQueue,
+        onCollapse: () => setState(() {
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _selectedNavIndex = 1;
+          _tab = 2;
+        }),
+        onCast: () =>
+            _showMessage('Casting is not available for local playback yet.'),
+        lyricsService: _lyricsService,
+      ),
+      VideosScreen(
+        videos: _videos,
+        watchProgress: _videoWatchSnapshot,
+        onPlay: _playVideo,
+        onResume: _resumeVideo,
+        onScan: _scanMedia,
+        onOpenSettings: _openSettings,
+        bottomContentInset: bottomContentInset,
+      ),
+      DiscoverScreen(
+        handler: widget.handler,
+        onPlay: _playTrack,
+        onOpenSettings: _openSettings,
+        currentTrackId: currentTrackId,
+        isPlaying: isPlaying,
+        active: _tab == 5,
+        songDisplayStyle: _songDisplayStyle,
+        bottomContentInset: bottomContentInset,
+      ),
+    ],
+  );
+
+  Widget _mediaAccessBanner() => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: BoxDecoration(
+      color: pulseSurface,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: pulseRed.withValues(alpha: 0.18)),
+    ),
+    child: Row(
+      children: [
+        Icon(Icons.folder_open_outlined, color: pulseRed, size: 19),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            _mediaAccessMessage!,
+            style: const TextStyle(color: pulseMuted, fontSize: 11),
+          ),
+        ),
+        TextButton(onPressed: openAppSettings, child: const Text('Settings')),
+      ],
+    ),
+  );
+
+  Widget _bottomNavigation() => PulseBottomNavigation(
+    selectedIndex: _selectedNavIndex,
+    onDestinationSelected: _selectNavigation,
+  );
+
+  void _selectNavigation(int index) {
+    setState(() {
+      _selectedNavIndex = index;
+      switch (index) {
+        case 0:
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _tab = 0;
+        case 1:
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _tab = 2;
+        case 2:
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _tab = 5;
+        case 3:
+          _showLikedOnly = true;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _tab = 2;
+        case 4:
+          _showLikedOnly = false;
+          _showPlaylistsOnly = false;
+          _showDownloadsOnly = false;
+          _tab = 4;
+      }
+    });
+  }
+
+  Widget _loadErrorView() => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.error_outline, color: pulseRed, size: 38),
+          const SizedBox(height: 12),
+          const Text(
+            'Could not load Pulse',
+            style: TextStyle(color: pulseText, fontSize: 18),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _loadingError!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: pulseMuted),
+          ),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: _scanMedia, child: const Text('Retry scan')),
+        ],
+      ),
+    ),
+  );
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => _SettingsScreen(
+          handler: widget.handler,
+          store: _store,
+          onScan: _scanMedia,
+          onClearLibrary: _confirmClearLibrary,
+          onShowMessage: _showMessage,
+          songDisplayStyle: _songDisplayStyle,
+          onSongDisplayChanged: _setSongDisplayStyle,
+          diagnosticsBuilder: _buildDiagnostics,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmClearLibrary() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear Pulse collections?'),
+        content: const Text(
+          'This clears liked songs and playlists. Your media files on the device are not changed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Clear library'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _store.saveFavorites({});
+      await _store.savePlaylists([]);
+      if (mounted) {
+        setState(() {
+          _favorites.clear();
+          _playlists = [];
+        });
+        _showMessage('Pulse collections have been cleared.');
+      }
+    } on PlatformException catch (error) {
+      _showMessage(error.message ?? 'Could not clear your library.');
+    }
+  }
+
+  void _toggleLikedFilter() {
+    setState(() {
+      _showLikedOnly = !_showLikedOnly;
+      _showDownloadsOnly = false;
+      _selectedNavIndex = _showLikedOnly ? 3 : 1;
+    });
+  }
+}
+
+class _CreatePlaylistDialog extends StatefulWidget {
+  const _CreatePlaylistDialog();
+
+  @override
+  State<_CreatePlaylistDialog> createState() => _CreatePlaylistDialogState();
+}
+
+class _CreatePlaylistDialogState extends State<_CreatePlaylistDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('New playlist'),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      maxLength: 40,
+      textCapitalization: TextCapitalization.words,
+      decoration: const InputDecoration(hintText: 'Playlist name'),
+      onSubmitted: (value) => _submit(value),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => _submit(_controller.text),
+        child: const Text('Create'),
+      ),
+    ],
+  );
+
+  void _submit(String value) {
+    final name = value.trim();
+    if (name.isNotEmpty) Navigator.pop(context, name);
+  }
+}
+
+class _SettingsScreen extends StatefulWidget {
+  const _SettingsScreen({
+    required this.handler,
+    required this.store,
+    required this.onScan,
+    required this.onClearLibrary,
+    required this.onShowMessage,
+    required this.songDisplayStyle,
+    required this.onSongDisplayChanged,
+    required this.diagnosticsBuilder,
+  });
+
+  final PulseAudioHandler handler;
+  final LibraryStore store;
+  final VoidCallback onScan;
+  final VoidCallback onClearLibrary;
+  final ValueChanged<String> onShowMessage;
+  final SongDisplayStyle songDisplayStyle;
+  final ValueChanged<SongDisplayStyle> onSongDisplayChanged;
+  final Future<String> Function() diagnosticsBuilder;
+
+  @override
+  State<_SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<_SettingsScreen>
+    with WidgetsBindingObserver {
+  PermissionStatus? _notificationStatus;
+  bool? _batteryUnrestricted;
+  late SongDisplayStyle _songDisplayStyle = widget.songDisplayStyle;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshPermission();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshPermission();
+  }
+
+  Future<void> _refreshPermission() async {
+    if (!Platform.isAndroid) return;
+    final status = await Permission.notification.status;
+    final batteryUnrestricted = await BatteryService.isIgnoringOptimizations();
+    if (mounted) {
+      setState(() {
+        _notificationStatus = status;
+        _batteryUnrestricted = batteryUnrestricted;
+      });
+    }
+  }
+
+  Future<void> _allowBackgroundPlayback() async {
+    final opened = await BatteryService.requestIgnoreOptimizations();
+    widget.onShowMessage(
+      opened
+          ? 'Allow Pulse to ignore battery optimizations to keep playing in the background.'
+          : 'Open Android battery settings and set Pulse to unrestricted.',
+    );
+  }
+
+  Future<void> _selectAccentColor(int index) async {
+    pulseThemePalette.update(
+      accentIndex: index,
+      blackBackground: pulseThemePalette.blackBackground,
+    );
+    if (mounted) setState(() {});
+    await _saveThemePreferences();
+  }
+
+  Future<void> _selectBackground(bool blackBackground) async {
+    pulseThemePalette.update(
+      accentIndex: pulseThemePalette.accentIndex,
+      blackBackground: blackBackground,
+    );
+    if (mounted) setState(() {});
+    await _saveThemePreferences();
+  }
+
+  Future<void> _saveThemePreferences() async {
+    try {
+      await widget.store.saveThemePreferences(
+        accentIndex: pulseThemePalette.accentIndex,
+        blackBackground: pulseThemePalette.blackBackground,
+      );
+    } on PlatformException catch (error) {
+      widget.onShowMessage(error.message ?? 'Could not save theme settings.');
+    }
+  }
+
+  Future<void> _enableNotifications() async {
+    if (!Platform.isAndroid) return;
+    final result = await Permission.notification.request();
+    if (mounted) {
+      setState(() => _notificationStatus = result);
+      widget.onShowMessage(
+        result.isGranted ? 'Playback notifications enabled.' : 'Notifications remain disabled. You can allow them in Android settings.',
+      );
+    }
+  }
+
+  void _openEqualizer() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: pulseBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => FractionallySizedBox(
+        heightFactor: 0.9,
+        child: EqualizerSheet(handler: widget.handler, store: widget.store),
+      ),
+    );
+  }
+
+  void _openThemeSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: pulseBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => FractionallySizedBox(
+        heightFactor: 0.72,
+        child: _ThemeSheet(
+          onSelectAccent: _selectAccentColor,
+          onSelectBackground: _selectBackground,
+        ),
+      ),
+    );
+  }
+
+  void _selectSongLayout(SongDisplayStyle style) {
+    setState(() => _songDisplayStyle = style);
+    widget.onSongDisplayChanged(style);
+  }
+
+  void _openDiagnostics() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: pulseBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => FractionallySizedBox(
+        heightFactor: 0.85,
+        child: _DiagnosticsSheet(
+          builder: widget.diagnosticsBuilder,
+          onShowMessage: widget.onShowMessage,
+        ),
+      ),
+    );
+  }
+
+  void _openSongLayoutSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: pulseBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => _SongLayoutSheet(
+        style: _songDisplayStyle,
+        onSelect: _selectSongLayout,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Column(
+        children: [
+          PulsePageHeader(
+            title: 'Settings',
+            leading: IconButton(
+              tooltip: 'Go back',
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.arrow_back, color: pulseMuted),
+            ),
+            trailing: const SizedBox(width: 48, height: 48),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
+              children: [
+                const _SettingsHeading(title: 'Personalization'),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(icon: Icons.palette_outlined),
+                  title: const Text('Themes & appearance'),
+                  subtitle: const Text('Accent color and background'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 18,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          color: pulseRed,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.chevron_right, color: pulseMuted),
+                    ],
+                  ),
+                  onTap: _openThemeSheet,
+                ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(
+                    icon: Icons.view_agenda_outlined,
+                  ),
+                  title: const Text('Song layout'),
+                  subtitle: Text(
+                    '${_songDisplayStyle.label} · ${_songDisplayStyle == SongDisplayStyle.cards ? 'rounded cards' : 'compact rows'}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: pulseMuted),
+                  onTap: _openSongLayoutSheet,
+                ),
+                const SizedBox(height: 18),
+                const _SettingsHeading(title: 'Playback'),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(
+                    icon: Icons.notifications_active_outlined,
+                  ),
+                  title: const Text('Android media notifications'),
+                  subtitle: Text(
+                    _notificationStatus == null
+                        ? 'Checking permission…'
+                        : _notificationStatus!.isGranted
+                        ? 'Enabled for playback; check Android settings if hidden'
+                        : 'Allow notifications to control playback outside Pulse',
+                  ),
+                  trailing: TextButton(
+                    onPressed:
+                        _notificationStatus?.isPermanentlyDenied == true ||
+                            _notificationStatus?.isGranted == true
+                        ? openAppSettings
+                        : _enableNotifications,
+                    child: Text(
+                      _notificationStatus?.isGranted == true
+                          ? 'Settings'
+                          : _notificationStatus?.isPermanentlyDenied == true
+                          ? 'Settings'
+                          : 'Enable',
+                    ),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(
+                    icon: Icons.battery_saver_outlined,
+                  ),
+                  title: const Text('Background playback'),
+                  subtitle: Text(
+                    _batteryUnrestricted == null
+                        ? 'Checking battery settings…'
+                        : _batteryUnrestricted!
+                        ? 'Unrestricted — playback survives screen lock'
+                        : 'Restricted — Android may stop Pulse in the background',
+                  ),
+                  trailing: TextButton(
+                    onPressed: _batteryUnrestricted == true
+                        ? null
+                        : _allowBackgroundPlayback,
+                    child: Text(
+                      _batteryUnrestricted == true ? 'Allowed' : 'Allow',
+                    ),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(icon: Icons.equalizer_rounded),
+                  title: const Text('Equalizer'),
+                  subtitle: const Text('Adjust playback frequency bands'),
+                  trailing: const Icon(Icons.chevron_right, color: pulseMuted),
+                  onTap: _openEqualizer,
+                ),
+                const SizedBox(height: 18),
+                const _SettingsHeading(title: 'Your music'),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(icon: Icons.audio_file_outlined),
+                  title: const Text('Scan device media'),
+                  subtitle: const Text(
+                    'Find audio and video files on your device',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: pulseMuted),
+                  onTap: widget.onScan,
+                ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(icon: Icons.delete_outline),
+                  title: const Text('Clear Pulse collections'),
+                  subtitle: const Text('Clear liked songs and playlists only'),
+                  trailing: const Icon(Icons.chevron_right, color: pulseMuted),
+                  onTap: widget.onClearLibrary,
+                ),
+                const SizedBox(height: 18),
+                const _SettingsHeading(title: 'Diagnostics'),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(icon: Icons.bug_report_outlined),
+                  title: const Text('Diagnostics & logs'),
+                  subtitle: const Text(
+                    'Device, permission, and playback details you can copy',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: pulseMuted),
+                  onTap: _openDiagnostics,
+                ),
+                const SizedBox(height: 24),
+                Center(
+                  child: Text(
+                    'Pulse • Offline music for Android',
+                    style: TextStyle(
+                      color: pulseMuted.withValues(alpha: 0.7),
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _ThemeSheet extends StatelessWidget {
+  const _ThemeSheet({
+    required this.onSelectAccent,
+    required this.onSelectBackground,
+  });
+
+  final Future<void> Function(int index) onSelectAccent;
+  final Future<void> Function(bool blackBackground) onSelectBackground;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pulseThemePalette,
+    builder: (context, _) => SafeArea(
+      top: false,
+      child: Column(
+        children: [
+          Center(
+            child: Container(
+              width: 38,
+              height: 4,
+              margin: const EdgeInsets.only(top: 10),
+              decoration: BoxDecoration(
+                color: pulseMuted.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Themes & appearance',
+                        style: TextStyle(
+                          color: pulseText,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Choose your accent and background',
+                        style: TextStyle(color: pulseMuted, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close themes',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded, color: pulseMuted),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              children: [
+                const Text(
+                  'Accent color',
+                  style: TextStyle(
+                    color: pulseText,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 14,
+                  runSpacing: 14,
+                  children: [
+                    for (
+                      var index = 0;
+                      index < pulseThemeColors.length;
+                      index++
+                    )
+                      Semantics(
+                        button: true,
+                        selected: pulseThemePalette.accentIndex == index,
+                        label: 'Theme color ${index + 1}',
+                        child: InkWell(
+                          onTap: () => unawaited(onSelectAccent(index)),
+                          customBorder: const CircleBorder(),
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: pulseThemeColors[index],
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: pulseThemePalette.accentIndex == index
+                                    ? pulseText
+                                    : Colors.transparent,
+                                width: 2,
+                              ),
+                              boxShadow: [
+                                if (pulseThemePalette.accentIndex == index)
+                                  BoxShadow(
+                                    color: pulseThemeColors[index].withValues(
+                                      alpha: 0.45,
+                                    ),
+                                    blurRadius: 12,
+                                  ),
+                              ],
+                            ),
+                            child: pulseThemePalette.accentIndex == index
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    size: 19,
+                                    color: Colors.black,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 28),
+                const Text(
+                  'Background',
+                  style: TextStyle(
+                    color: pulseText,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: false,
+                      label: Text('Grey'),
+                      icon: Icon(Icons.blur_on_outlined),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text('Black'),
+                      icon: Icon(Icons.dark_mode_outlined),
+                    ),
+                  ],
+                  selected: {pulseThemePalette.blackBackground},
+                  onSelectionChanged: (selection) =>
+                      unawaited(onSelectBackground(selection.first)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _SongLayoutSheet extends StatefulWidget {
+  const _SongLayoutSheet({required this.style, required this.onSelect});
+
+  final SongDisplayStyle style;
+  final ValueChanged<SongDisplayStyle> onSelect;
+
+  @override
+  State<_SongLayoutSheet> createState() => _SongLayoutSheetState();
+}
+
+class _SongLayoutSheetState extends State<_SongLayoutSheet> {
+  late SongDisplayStyle _style = widget.style;
+
+  void _select(SongDisplayStyle style) {
+    setState(() => _style = style);
+    widget.onSelect(style);
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 38,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 18),
+              decoration: BoxDecoration(
+                color: pulseMuted.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+          const Text(
+            'Song layout',
+            style: TextStyle(
+              color: pulseText,
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Choose how songs appear across Pulse',
+            style: TextStyle(color: pulseMuted, fontSize: 12),
+          ),
+          const SizedBox(height: 18),
+          SegmentedButton<SongDisplayStyle>(
+            segments: const [
+              ButtonSegment(
+                value: SongDisplayStyle.cards,
+                label: Text('Cards'),
+                icon: Icon(Icons.view_agenda_outlined),
+              ),
+              ButtonSegment(
+                value: SongDisplayStyle.plain,
+                label: Text('List'),
+                icon: Icon(Icons.view_list_rounded),
+              ),
+            ],
+            selected: {_style},
+            onSelectionChanged: (selection) => _select(selection.first),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            'Cards show artwork in a rounded tile. '
+            'List uses compact rows throughout the app.',
+            style: TextStyle(color: pulseMuted, fontSize: 12, height: 1.5),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _DiagnosticsSheet extends StatefulWidget {
+  const _DiagnosticsSheet({required this.builder, required this.onShowMessage});
+
+  final Future<String> Function() builder;
+  final ValueChanged<String> onShowMessage;
+
+  @override
+  State<_DiagnosticsSheet> createState() => _DiagnosticsSheetState();
+}
+
+class _DiagnosticsSheetState extends State<_DiagnosticsSheet> {
+  String? _report;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final report = await widget.builder();
+      if (mounted) setState(() => _report = report);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
+  }
+
+  Future<void> _copy() async {
+    final report = _report;
+    if (report == null) return;
+    await Clipboard.setData(ClipboardData(text: report));
+    widget.onShowMessage('Diagnostics copied to clipboard.');
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: Column(
+      children: [
+        Center(
+          child: Container(
+            width: 38,
+            height: 4,
+            margin: const EdgeInsets.only(top: 10),
+            decoration: BoxDecoration(
+              color: pulseMuted.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Diagnostics',
+                      style: TextStyle(
+                        color: pulseText,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Copy this and send it when reporting a problem',
+                      style: TextStyle(color: pulseMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Close diagnostics',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded, color: pulseMuted),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _report == null ? null : _copy,
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              label: const Text('Copy all'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: _report == null
+              ? Center(
+                  child: _error == null
+                      ? CircularProgressIndicator(color: pulseRed)
+                      : Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            'Could not build diagnostics: $_error',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: pulseMuted),
+                          ),
+                        ),
+                )
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                  child: SelectableText(
+                    _report!,
+                    style: const TextStyle(
+                      color: pulseText,
+                      fontSize: 11,
+                      height: 1.5,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _SettingsHeading extends StatelessWidget {
+  const _SettingsHeading({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: 4, bottom: 6),
+    child: Text(
+      title.toUpperCase(),
+      style: TextStyle(
+        color: pulseRed,
+        fontSize: 11,
+        fontWeight: FontWeight.w800,
+        letterSpacing: 1.2,
+      ),
+    ),
+  );
+}
+
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon({required this.icon});
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 42,
+    height: 42,
+    decoration: BoxDecoration(
+      color: pulseRaised,
+      borderRadius: BorderRadius.circular(13),
+    ),
+    child: Icon(icon, color: pulseRed),
+  );
+}

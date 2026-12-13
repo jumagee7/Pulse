@@ -1,0 +1,380 @@
+package com.pulse.pulse
+
+import android.app.Activity
+import android.app.RecoverableSecurityException
+import android.content.ClipData
+import android.content.Intent
+import android.content.IntentSender
+import android.media.audiofx.Equalizer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.provider.Settings
+import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import kotlin.math.roundToInt
+
+class MainActivity : AudioServiceActivity() {
+    private var pendingDeleteResult: MethodChannel.Result? = null
+    private var pendingDeleteRetryUri: Uri? = null
+    private var pendingSystemSoundResult: MethodChannel.Result? = null
+    private var pendingSystemSoundUri: Uri? = null
+    private var pendingSystemSoundType: Int? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pulse/media")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "androidSdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
+                        "isIgnoringBatteryOptimizations" ->
+                            result.success(isIgnoringBatteryOptimizations())
+                        "requestIgnoreBatteryOptimizations" ->
+                            result.success(requestIgnoreBatteryOptimizations())
+                        "scanAudio" -> result.success(MediaCatalog.scanAudio(this))
+                        "scanVideos" -> result.success(MediaCatalog.scanVideos(this))
+                        "loadArtwork" -> {
+                            val uri = call.argument<String>("uri")
+                            val mediaUri = call.argument<String>("mediaUri")
+                            val preferExactArtwork =
+                                call.argument<Boolean>("preferExactArtwork") ?: false
+                            result.success(
+                                MediaCatalog.loadArtwork(
+                                    this,
+                                    uri,
+                                    mediaUri,
+                                    preferExactArtwork,
+                                ),
+                            )
+                        }
+                        "deleteAudio" -> {
+                            val uri = call.argument<String>("uri")?.let(Uri::parse)
+                            if (
+                                uri == null ||
+                                uri.scheme != "content" ||
+                                uri.authority != "media" ||
+                                !uri.path.orEmpty().contains("/audio/")
+                            ) {
+                                result.error(
+                                    "INVALID_MEDIA_URI",
+                                    "A MediaStore audio URI is required.",
+                                    null,
+                                )
+                            } else {
+                                requestAudioDelete(uri, result)
+                            }
+                        }
+                        "shareAudio" -> {
+                            val uri = audioUri(call.argument<String>("uri"))
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "audio/*"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                clipData = ClipData.newUri(contentResolver, "Audio", uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(shareIntent, "Share audio"))
+                            result.success(null)
+                        }
+                        "setAudioAs" -> {
+                            val uri = audioUri(call.argument<String>("uri"))
+                            val soundType = when (call.argument<String>("type")) {
+                                "ringtone" -> RingtoneManager.TYPE_RINGTONE
+                                "alarm" -> RingtoneManager.TYPE_ALARM
+                                "notification" -> RingtoneManager.TYPE_NOTIFICATION
+                                else -> error("A ringtone, alarm, or notification type is required.")
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                !Settings.System.canWrite(this)
+                            ) {
+                                if (pendingSystemSoundResult != null) {
+                                    result.error(
+                                        "SYSTEM_SOUND_IN_PROGRESS",
+                                        "A system sound permission request is already open.",
+                                        null,
+                                    )
+                                } else {
+                                    pendingSystemSoundResult = result
+                                    pendingSystemSoundUri = uri
+                                    pendingSystemSoundType = soundType
+                                    try {
+                                        startActivityForResult(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                                Uri.parse("package:$packageName"),
+                                            ),
+                                            SET_SYSTEM_SOUND_REQUEST_CODE,
+                                        )
+                                    } catch (error: Exception) {
+                                        pendingSystemSoundResult = null
+                                        pendingSystemSoundUri = null
+                                        pendingSystemSoundType = null
+                                        throw error
+                                    }
+                                }
+                            } else {
+                                RingtoneManager.setActualDefaultRingtoneUri(
+                                    this,
+                                    soundType,
+                                    uri,
+                                )
+                                result.success(true)
+                            }
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: SecurityException) {
+                    result.error("MEDIA_PERMISSION_DENIED", error.message, null)
+                } catch (error: Exception) {
+                    result.error("MEDIA_OPERATION_FAILED", error.message, null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pulse/widget")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "update" -> {
+                        val values = call.arguments as? Map<*, *>
+                        if (values == null) {
+                            result.error(
+                                "INVALID_WIDGET_DATA",
+                                "Widget updates require a map of player state.",
+                                null,
+                            )
+                        } else {
+                            try {
+                                PulseMusicWidget.updateFromFlutter(this, values)
+                                result.success(null)
+                            } catch (error: Exception) {
+                                result.error(
+                                    "WIDGET_UPDATE_FAILED",
+                                    error.message ?: "Android widget update failed.",
+                                    null,
+                                )
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.pulse/equalizer",
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "getParameters" -> {
+                        val sessionId = call.argument<Int>("audioSessionId")
+                            ?: error("An audio session ID is required.")
+                        val equalizer = equalizerFor(sessionId)
+                        val range = equalizer.bandLevelRange
+                        val bands = (0 until equalizer.numberOfBands.toInt()).map { index ->
+                            val frequencyRange = equalizer.getBandFreqRange(index.toShort())
+                            mapOf(
+                                "index" to index,
+                                "lowerFrequency" to frequencyRange[0] / 1000.0,
+                                "upperFrequency" to frequencyRange[1] / 1000.0,
+                                "centerFrequency" to equalizer.getCenterFreq(index.toShort()) / 1000.0,
+                                "gain" to equalizer.getBandLevel(index.toShort()) / 100.0,
+                            )
+                        }
+                        result.success(
+                            mapOf(
+                                "enabled" to equalizer.enabled,
+                                "minDecibels" to range[0] / 100.0,
+                                "maxDecibels" to range[1] / 100.0,
+                                "bands" to bands,
+                            ),
+                        )
+                    }
+                    "setEnabled" -> {
+                        val sessionId = call.argument<Int>("audioSessionId")
+                            ?: error("An audio session ID is required.")
+                        val enabled = call.argument<Boolean>("enabled")
+                            ?: error("An equalizer enabled state is required.")
+                        equalizerFor(sessionId).enabled = enabled
+                        result.success(null)
+                    }
+                    "setBandGain" -> {
+                        val sessionId = call.argument<Int>("audioSessionId")
+                            ?: error("An audio session ID is required.")
+                        val bandIndex = call.argument<Int>("bandIndex")
+                            ?: error("An equalizer band index is required.")
+                        val gain = call.argument<Double>("gain")
+                            ?: error("An equalizer gain is required.")
+                        val equalizer = equalizerFor(sessionId)
+                        val range = equalizer.bandLevelRange
+                        val level = (gain * 100.0)
+                            .roundToInt()
+                            .coerceIn(range[0].toInt(), range[1].toInt())
+                        equalizer.setBandLevel(bandIndex.toShort(), level.toShort())
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (error: IllegalArgumentException) {
+                result.error("INVALID_EQUALIZER_ARGUMENT", error.message, null)
+            } catch (error: Exception) {
+                result.error(
+                    "EQUALIZER_OPERATION_FAILED",
+                    error.message ?: "Android equalizer operation failed.",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean =
+        getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(packageName) == true
+
+    private fun requestIgnoreBatteryOptimizations(): Boolean {
+        val powerManager = getSystemService(PowerManager::class.java) ?: return false
+        if (powerManager.isIgnoringBatteryOptimizations(packageName)) return true
+        return try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+            true
+        } catch (error: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                true
+            } catch (fallbackError: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun equalizerFor(sessionId: Int): Equalizer {
+        require(sessionId > 0) { "A valid audio session ID is required." }
+        if (equalizerSessionId == sessionId) {
+            equalizer?.let { return it }
+        }
+        equalizer?.release()
+        equalizer = null
+        equalizerSessionId = null
+        val instance = Equalizer(0, sessionId)
+        equalizer = instance
+        equalizerSessionId = sessionId
+        return instance
+    }
+
+    private fun requestAudioDelete(uri: Uri, result: MethodChannel.Result) {
+        if (pendingDeleteResult != null) {
+            result.error("DELETE_IN_PROGRESS", "A delete request is already open.", null)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val request = MediaStore.createDeleteRequest(contentResolver, listOf(uri))
+            launchDeleteConfirmation(request.intentSender, result)
+            return
+        }
+
+        try {
+            result.success(contentResolver.delete(uri, null, null) > 0)
+        } catch (error: RecoverableSecurityException) {
+            launchDeleteConfirmation(
+                error.userAction.actionIntent.intentSender,
+                result,
+                retryUri = uri,
+            )
+        }
+    }
+
+    private fun launchDeleteConfirmation(
+        intentSender: IntentSender,
+        result: MethodChannel.Result,
+        retryUri: Uri? = null,
+    ) {
+        pendingDeleteResult = result
+        pendingDeleteRetryUri = retryUri
+        try {
+            startIntentSenderForResult(
+                intentSender,
+                DELETE_AUDIO_REQUEST_CODE,
+                null,
+                0,
+                0,
+                0,
+            )
+        } catch (error: IntentSender.SendIntentException) {
+            pendingDeleteResult = null
+            pendingDeleteRetryUri = null
+            result.error("DELETE_REQUEST_FAILED", error.message, null)
+        }
+    }
+
+    @Deprecated("Deprecated in Android, retained for MediaStore delete consent")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SET_SYSTEM_SOUND_REQUEST_CODE) {
+            val result = pendingSystemSoundResult ?: return
+            val uri = pendingSystemSoundUri
+            val soundType = pendingSystemSoundType
+            pendingSystemSoundResult = null
+            pendingSystemSoundUri = null
+            pendingSystemSoundType = null
+            if (uri == null || soundType == null ||
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                !Settings.System.canWrite(this)
+            ) {
+                result.success(false)
+                return
+            }
+            try {
+                RingtoneManager.setActualDefaultRingtoneUri(this, soundType, uri)
+                result.success(true)
+            } catch (error: Exception) {
+                result.error("SET_SYSTEM_SOUND_FAILED", error.message, null)
+            }
+            return
+        }
+        if (requestCode != DELETE_AUDIO_REQUEST_CODE) return
+        val result = pendingDeleteResult ?: return
+        val retryUri = pendingDeleteRetryUri
+        pendingDeleteResult = null
+        pendingDeleteRetryUri = null
+        if (resultCode != Activity.RESULT_OK) {
+            result.success(false)
+            return
+        }
+        if (retryUri == null) {
+            result.success(true)
+            return
+        }
+        try {
+            result.success(contentResolver.delete(retryUri, null, null) > 0)
+        } catch (error: Exception) {
+            result.error("DELETE_FAILED", error.message, null)
+        }
+    }
+
+    private fun audioUri(value: String?): Uri {
+        val uri = value?.let(Uri::parse)
+        require(
+            uri != null &&
+                uri.scheme == "content" &&
+                uri.authority == "media" &&
+                uri.path.orEmpty().contains("/audio/"),
+        ) { "A MediaStore audio URI is required." }
+        return uri
+    }
+
+    private companion object {
+        const val DELETE_AUDIO_REQUEST_CODE = 4107
+        const val SET_SYSTEM_SOUND_REQUEST_CODE = 4108
+        var equalizerSessionId: Int? = null
+        var equalizer: Equalizer? = null
+    }
+}

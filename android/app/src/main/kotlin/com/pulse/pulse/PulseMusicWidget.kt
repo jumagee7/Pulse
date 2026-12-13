@@ -1,0 +1,424 @@
+package com.pulse.pulse
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver.PendingResult
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import android.os.Bundle
+import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.session.MediaControllerCompat
+import android.support.v4.media.session.PlaybackStateCompat
+import android.util.Log
+import android.view.KeyEvent
+import android.widget.RemoteViews
+import java.io.FileOutputStream
+import java.io.IOException
+
+class PulseMusicWidget : AppWidgetProvider() {
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+    ) {
+        appWidgetIds.forEach { updateWidget(context, appWidgetManager, it) }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        updateWidget(context, appWidgetManager, appWidgetId)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        when (intent.action) {
+            ACTION_CONTROL -> intent.getStringExtra(EXTRA_CONTROL)?.let {
+                dispatchControl(context, it, goAsync())
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "PulseMusicWidget"
+        private const val PREFS = "pulse_music_widget"
+        private const val ARTWORK_FILE = "pulse_widget_artwork"
+        private const val ACTION_CONTROL = "com.pulse.pulse.WIDGET_CONTROL"
+        private const val EXTRA_CONTROL = "control"
+        private const val ACTION_OPEN = "com.pulse.pulse.WIDGET_OPEN"
+        private const val CONTROL_SHUFFLE = "shuffle"
+        private const val CONTROL_REPEAT = "repeat"
+        private var cachedArtwork: Bitmap? = null
+        private var cachedArtworkModified = 0L
+        private var cachedArtworkLength = 0L
+
+        fun updateFromFlutter(context: Context, values: Map<*, *>) {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val editor = preferences.edit()
+                .putString("title", values["title"] as? String ?: "")
+                .putString("artist", values["artist"] as? String ?: "")
+                .putBoolean("playing", values["playing"] as? Boolean ?: false)
+                .putBoolean("shuffle", values["shuffle"] as? Boolean ?: false)
+                .putInt("repeat", values["repeat"] as? Int ?: 0)
+                .putInt("accent", (values["accent"] as? Number)?.toInt() ?: DEFAULT_ACCENT)
+                .putLong("position", (values["position"] as? Number)?.toLong() ?: 0L)
+                .putLong("duration", (values["duration"] as? Number)?.toLong() ?: 0L)
+
+            val artworkUri = values["artworkUri"] as? String
+            val previousArtworkUri = preferences.getString("artworkUri", null)
+            val artwork = values["artwork"] as? ByteArray
+            val artworkChanged = values["artworkChanged"] as? Boolean ?: false
+            if (
+                artworkChanged ||
+                artworkUri != previousArtworkUri ||
+                (artwork != null && !context.getFileStreamPath(ARTWORK_FILE).exists())
+            ) {
+                cachedArtwork = null
+                cachedArtworkModified = 0L
+                cachedArtworkLength = 0L
+                if (artwork == null) {
+                    context.deleteFile(ARTWORK_FILE)
+                } else {
+                    try {
+                        FileOutputStream(context.getFileStreamPath(ARTWORK_FILE)).use {
+                            it.write(artwork)
+                        }
+                    } catch (error: IOException) {
+                        Log.w(TAG, "Could not cache widget artwork.", error)
+                        context.deleteFile(ARTWORK_FILE)
+                        throw error
+                    }
+                }
+            }
+            editor.putString("artworkUri", artworkUri).apply()
+
+            val manager = AppWidgetManager.getInstance(context)
+            val component = ComponentName(context, PulseMusicWidget::class.java)
+            manager.getAppWidgetIds(component).forEach { updateWidget(context, manager, it) }
+        }
+
+        private fun updateWidget(
+            context: Context,
+            manager: AppWidgetManager,
+            widgetId: Int,
+        ) {
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val options = manager.getAppWidgetOptions(widgetId)
+            val isExpanded =
+                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) >= 280 &&
+                    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) >= 140
+            val layout = if (isExpanded) {
+                R.layout.pulse_widget_expanded
+            } else {
+                R.layout.pulse_widget_compact
+            }
+            val views = RemoteViews(context.packageName, layout)
+            val storedAccent = preferences.getInt("accent", DEFAULT_ACCENT)
+            val accent = dynamicColor(
+                context,
+                android.R.color.system_accent1_600,
+                storedAccent,
+            )
+            val primaryText = Color.WHITE
+            val secondaryText = ColorUtils.setAlphaComponent(Color.WHITE, 0xCC)
+            val title = preferences.getString("title", "").orEmpty()
+            val artist = preferences.getString("artist", "").orEmpty()
+            val playing = preferences.getBoolean("playing", false)
+            val shuffle = preferences.getBoolean("shuffle", false)
+            val repeat = preferences.getInt("repeat", 0)
+            val duration = preferences.getLong("duration", 0L)
+            val position = preferences.getLong("position", 0L)
+
+            views.setTextViewText(R.id.widget_title, title.ifBlank { "Nothing playing" })
+            views.setTextViewText(R.id.widget_artist, artist.ifBlank { "Open Pulse to choose a song" })
+            views.setTextColor(R.id.widget_title, primaryText)
+            views.setTextColor(R.id.widget_artist, secondaryText)
+            views.setImageViewResource(
+                R.id.widget_play,
+                if (playing) R.drawable.pulse_widget_pause else R.drawable.pulse_widget_play,
+            )
+            views.setImageViewResource(R.id.widget_previous, R.drawable.pulse_widget_previous)
+            views.setImageViewResource(R.id.widget_next, R.drawable.pulse_widget_next)
+            views.setInt(R.id.widget_play, "setColorFilter", Color.WHITE)
+            views.setInt(R.id.widget_previous, "setColorFilter", accent)
+            views.setInt(R.id.widget_next, "setColorFilter", accent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setColorStateList(
+                    R.id.widget_play,
+                    "setBackgroundTintList",
+                    ColorStateList.valueOf(accent),
+                )
+            }
+
+            val bitmap = readArtwork(context)
+            if (bitmap != null) {
+                views.setImageViewBitmap(R.id.widget_artwork, bitmap)
+            } else {
+                views.setImageViewResource(R.id.widget_artwork, R.drawable.ic_launcher_monochrome)
+            }
+
+            if (isExpanded) {
+                views.setImageViewResource(R.id.widget_shuffle, R.drawable.pulse_widget_shuffle)
+                views.setImageViewResource(R.id.widget_repeat, R.drawable.pulse_widget_repeat)
+                views.setTextColor(R.id.widget_elapsed, secondaryText)
+                views.setTextColor(R.id.widget_duration, secondaryText)
+                views.setInt(
+                    R.id.widget_shuffle,
+                    "setColorFilter",
+                    if (shuffle) {
+                        accent
+                    } else {
+                        ColorUtils.setAlphaComponent(accent, 0x8C)
+                    },
+                )
+                views.setInt(
+                    R.id.widget_repeat,
+                    "setColorFilter",
+                    if (repeat != 0) {
+                        accent
+                    } else {
+                        ColorUtils.setAlphaComponent(accent, 0x8C)
+                    },
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    views.setColorStateList(
+                        R.id.widget_progress,
+                        "setProgressTintList",
+                        ColorStateList.valueOf(accent),
+                    )
+                    views.setColorStateList(
+                        R.id.widget_progress,
+                        "setProgressBackgroundTintList",
+                        ColorStateList.valueOf(
+                            ColorUtils.setAlphaComponent(Color.WHITE, 0x55),
+                        ),
+                    )
+                }
+                views.setProgressBar(
+                    R.id.widget_progress,
+                    1000,
+                    if (duration > 0) ((position.coerceAtLeast(0L).toDouble() / duration) * 1000).toInt().coerceIn(0, 1000) else 0,
+                    false,
+                )
+                views.setTextViewText(R.id.widget_elapsed, formatTime(position))
+                views.setTextViewText(R.id.widget_duration, formatTime(duration))
+            }
+
+            setOpenIntent(context, views, R.id.widget_root, widgetId)
+            setOpenIntent(context, views, R.id.widget_artwork, widgetId)
+            setMediaButtonIntent(
+                context,
+                views,
+                R.id.widget_previous,
+                widgetId,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            )
+            setMediaButtonIntent(
+                context,
+                views,
+                R.id.widget_play,
+                widgetId,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            )
+            setMediaButtonIntent(
+                context,
+                views,
+                R.id.widget_next,
+                widgetId,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+            )
+            if (isExpanded) {
+                setControlIntent(context, views, R.id.widget_shuffle, widgetId, CONTROL_SHUFFLE)
+                setControlIntent(context, views, R.id.widget_repeat, widgetId, CONTROL_REPEAT)
+            }
+            manager.updateAppWidget(widgetId, views)
+        }
+
+        private fun setOpenIntent(context: Context, views: RemoteViews, viewId: Int, widgetId: Int) {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                action = ACTION_OPEN
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                widgetId * 100 + viewId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            views.setOnClickPendingIntent(viewId, pendingIntent)
+        }
+
+        private fun setControlIntent(
+            context: Context,
+            views: RemoteViews,
+            viewId: Int,
+            widgetId: Int,
+            control: String,
+        ) {
+            val intent = Intent(context, PulseMusicWidget::class.java).apply {
+                action = ACTION_CONTROL
+                putExtra(EXTRA_CONTROL, control)
+                data = android.net.Uri.parse("pulse-widget://$widgetId/$control")
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                widgetId * 100 + viewId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            views.setOnClickPendingIntent(viewId, pendingIntent)
+        }
+
+        private fun setMediaButtonIntent(
+            context: Context,
+            views: RemoteViews,
+            viewId: Int,
+            widgetId: Int,
+            keyCode: Int,
+        ) {
+            val intent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                component = ComponentName(
+                    context,
+                    "com.ryanheise.audioservice.MediaButtonReceiver",
+                )
+                putExtra(
+                    Intent.EXTRA_KEY_EVENT,
+                    KeyEvent(KeyEvent.ACTION_DOWN, keyCode),
+                )
+                data = android.net.Uri.parse("pulse-widget://$widgetId/key/$keyCode")
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                widgetId * 100 + viewId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            views.setOnClickPendingIntent(viewId, pendingIntent)
+        }
+
+        private fun readArtwork(context: Context): Bitmap? {
+            val file = context.getFileStreamPath(ARTWORK_FILE)
+            if (!file.exists()) {
+                cachedArtwork = null
+                cachedArtworkModified = 0L
+                cachedArtworkLength = 0L
+                return null
+            }
+            if (
+                cachedArtwork != null &&
+                file.lastModified() == cachedArtworkModified &&
+                file.length() == cachedArtworkLength
+            ) {
+                return cachedArtwork
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > 320 || bounds.outHeight / sampleSize > 320) {
+                sampleSize *= 2
+            }
+            cachedArtwork = BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sampleSize },
+            )
+            cachedArtworkModified = file.lastModified()
+            cachedArtworkLength = file.length()
+            return cachedArtwork
+        }
+
+        private fun dynamicColor(
+            context: Context,
+            @androidx.annotation.ColorRes colorRes: Int,
+            fallback: Int,
+        ): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.getColor(context, colorRes)
+        } else {
+            fallback
+        }
+
+        private fun formatTime(milliseconds: Long): String {
+            val seconds = (milliseconds.coerceAtLeast(0L) / 1000)
+            return "%d:%02d".format(seconds / 60, seconds % 60)
+        }
+
+        private fun dispatchControl(
+            context: Context,
+            control: String,
+            pendingResult: PendingResult,
+        ) {
+            lateinit var browser: MediaBrowserCompat
+            val callback = object : MediaBrowserCompat.ConnectionCallback() {
+                override fun onConnected() {
+                    try {
+                        val controller = MediaControllerCompat(context, browser.sessionToken)
+                        val controls = controller.transportControls
+                        when (control) {
+                            CONTROL_SHUFFLE -> {
+                                val mode = if (
+                                    controller.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_NONE
+                                ) {
+                                    PlaybackStateCompat.SHUFFLE_MODE_ALL
+                                } else {
+                                    PlaybackStateCompat.SHUFFLE_MODE_NONE
+                                }
+                                controls.setShuffleMode(mode)
+                            }
+                            CONTROL_REPEAT -> {
+                                val mode = when (controller.repeatMode) {
+                                    PlaybackStateCompat.REPEAT_MODE_NONE ->
+                                        PlaybackStateCompat.REPEAT_MODE_ALL
+                                    PlaybackStateCompat.REPEAT_MODE_ALL ->
+                                        PlaybackStateCompat.REPEAT_MODE_ONE
+                                    else -> PlaybackStateCompat.REPEAT_MODE_NONE
+                                }
+                                controls.setRepeatMode(mode)
+                            }
+                        }
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Could not send media control: $control", error)
+                    } finally {
+                        browser.disconnect()
+                        pendingResult.finish()
+                    }
+                }
+
+                override fun onConnectionFailed() {
+                    Log.w(TAG, "Could not connect to the Pulse media session.")
+                    pendingResult.finish()
+                }
+
+                override fun onConnectionSuspended() {
+                    browser.disconnect()
+                    pendingResult.finish()
+                }
+            }
+            browser = MediaBrowserCompat(
+                context,
+                ComponentName(context, "com.ryanheise.audioservice.AudioService"),
+                callback,
+                null,
+            )
+            try {
+                browser.connect()
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not connect to the Pulse media session.", error)
+                browser.disconnect()
+                pendingResult.finish()
+            }
+        }
+
+        private const val DEFAULT_ACCENT = 0xFFFF525D.toInt()
+    }
+}

@@ -1,0 +1,11 @@
+<resources>
+    <string name="pulse_widget_description">Pulse music player with expandable playback controls</string>
+    <string name="pulse_widget_artwork">Current track artwork</string>
+    <string name="pulse_widget_nothing_playing">Nothing playing</string>
+    <string name="pulse_widget_artist_hint">Open Pulse to choose a song</string>
+    <string name="pulse_widget_previous">Previous track</string>
+    <string name="pulse_widget_next">Next track</string>
+    <string name="pulse_widget_play_pause">Play or pause</string>
+    <string name="pulse_widget_shuffle">Toggle shuffle</string>
+    <string name="pulse_widget_repeat">Change repeat mode</string>
+</resources>

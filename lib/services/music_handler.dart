@@ -1,0 +1,503 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:just_audio/just_audio.dart';
+
+import '../models/track.dart';
+import 'download_store.dart';
+import 'media_catalog.dart';
+import 'youtube_service.dart';
+
+class PulseAudioHandler extends BaseAudioHandler
+    with QueueHandler, SeekHandler {
+  factory PulseAudioHandler() {
+    final isAndroid = Platform.isAndroid;
+    final player = AudioPlayer();
+    return PulseAudioHandler._(player, isAndroid);
+  }
+
+  PulseAudioHandler._(this._player, this.equalizerSupported) {
+    _youtube = YoutubeService();
+    downloads = DownloadStore(youtube: _youtube);
+    unawaited(downloads.load());
+    _player.playbackEventStream.listen(
+      _broadcastState,
+      onError: (Object error, StackTrace stackTrace) {
+        _logDiagnostic('playback error: $error');
+        playbackState.add(
+          playbackState.value.copyWith(
+            processingState: AudioProcessingState.error,
+          ),
+        );
+      },
+    );
+    _player.currentIndexStream.listen((index) {
+      if (index != null && index < _tracks.length) {
+        mediaItem.add(_tracks[index].toMediaItem());
+        _maybeExtendQueue(index);
+      }
+    });
+    _player.durationStream.listen((duration) {
+      final index = _player.currentIndex;
+      if (duration != null && index != null && index < _tracks.length) {
+        mediaItem.add(
+          _tracks[index].toMediaItem().copyWith(duration: duration),
+        );
+      }
+    });
+  }
+
+  final AudioPlayer _player;
+  final bool equalizerSupported;
+  late final YoutubeService _youtube;
+
+  /// Downloaded YouTube tracks, keyed by video id. Playback prefers the local
+  /// file whenever a track has been downloaded.
+  late final DownloadStore downloads;
+  List<Track> _tracks = const [];
+  List<Track>? _libraryTracks;
+
+  /// How many upcoming tracks should remain queued before the handler asks for
+  /// more. Keeps an endless queue topped up well ahead of the current track.
+  static const _endlessLookahead = 3;
+
+  /// Optional supplier of the next batch of tracks for an endless queue.
+  Future<void> Function()? _queueExtender;
+  bool _extendInFlight = false;
+
+  final List<String> _diagnostics = [];
+
+  /// Recent playback/handler errors, newest last. Surfaced in Settings so
+  /// failures can be reported without logcat access.
+  List<String> get diagnostics => List.unmodifiable(_diagnostics);
+
+  void _logDiagnostic(String message) {
+    _diagnostics.add('${DateTime.now().toIso8601String()} $message');
+    if (_diagnostics.length > 40) _diagnostics.removeAt(0);
+  }
+
+  AudioPlayer get player => _player;
+  List<Track> get queuedTracks => _tracks;
+  int? get currentIndex => _player.currentIndex;
+  YoutubeService get youtube => _youtube;
+
+  Future<void> playTracks(List<Track> tracks, int initialIndex) async {
+    if (tracks.isEmpty || initialIndex < 0 || initialIndex >= tracks.length) {
+      throw ArgumentError('A valid track queue is required.');
+    }
+
+    _tracks = List.unmodifiable(tracks);
+    queue.add(_tracks.map((track) => track.toMediaItem()).toList());
+    await _player.setAudioSources(
+      _tracks.map(_audioSourceFor).toList(),
+      initialIndex: initialIndex,
+    );
+    mediaItem.add(_tracks[initialIndex].toMediaItem());
+    await _player.play();
+  }
+
+  Future<void> restoreTracks(
+    List<Track> tracks,
+    int initialIndex, {
+    Duration initialPosition = Duration.zero,
+    bool shuffleEnabled = false,
+    LoopMode loopMode = LoopMode.off,
+  }) async {
+    if (tracks.isEmpty || initialIndex < 0 || initialIndex >= tracks.length) {
+      throw ArgumentError('A valid track queue is required.');
+    }
+
+    _tracks = List.unmodifiable(tracks);
+    queue.add(_tracks.map((track) => track.toMediaItem()).toList());
+    await _player.setAudioSources(
+      _tracks.map(_audioSourceFor).toList(),
+      initialIndex: initialIndex,
+      initialPosition: initialPosition,
+    );
+    if (shuffleEnabled) {
+      await _player.shuffle();
+      await _player.setShuffleModeEnabled(true);
+    }
+    await _player.setLoopMode(loopMode);
+    _broadcastState(_player.playbackEvent);
+    mediaItem.add(_tracks[initialIndex].toMediaItem());
+  }
+
+  Future<void> playNext(Track track) async {
+    final currentIndex = _player.currentIndex;
+    if (_tracks.isEmpty ||
+        currentIndex == null ||
+        currentIndex >= _tracks.length) {
+      await playTracks([track], 0);
+      return;
+    }
+    if (_tracks[currentIndex].id == track.id) return;
+
+    final existingIndex = _tracks.indexWhere(
+      (queuedTrack) => queuedTrack.id == track.id,
+    );
+    final updatedTracks = List<Track>.from(_tracks);
+    if (existingIndex >= 0) updatedTracks.removeAt(existingIndex);
+    final updatedCurrentIndex =
+        currentIndex -
+        (existingIndex >= 0 && existingIndex < currentIndex ? 1 : 0);
+    final insertionIndex = updatedCurrentIndex + 1;
+    updatedTracks.insert(insertionIndex, track);
+
+    final wasPlaying = _player.playing;
+    final position = _player.position;
+    if (_player.shuffleModeEnabled) {
+      final order = playNextShuffleIndices(
+        effectiveIndices: _player.effectiveIndices,
+        currentIndex: updatedCurrentIndex,
+        insertionIndex: insertionIndex,
+        removedIndex: existingIndex < 0 ? null : existingIndex,
+      );
+      await _player.setAudioSources(
+        updatedTracks.map(_audioSourceFor).toList(),
+        initialIndex: updatedCurrentIndex,
+        initialPosition: position,
+        shuffleOrder: _PlayNextShuffleOrder(order),
+      );
+      if (wasPlaying) await _player.play();
+    } else if (existingIndex >= 0) {
+      await _player.setAudioSources(
+        updatedTracks.map(_audioSourceFor).toList(),
+        initialIndex: updatedCurrentIndex,
+        initialPosition: position,
+      );
+      if (wasPlaying) await _player.play();
+    } else {
+      await _player.insertAudioSource(insertionIndex, _audioSourceFor(track));
+    }
+    _tracks = List.unmodifiable(updatedTracks);
+    queue.add(_tracks.map((item) => item.toMediaItem()).toList());
+    mediaItem.add(_tracks[updatedCurrentIndex].toMediaItem());
+  }
+
+  /// Appends new tracks to the end of the current queue without interrupting
+  /// playback. Used by Discover to keep the endless queue growing.
+  Future<void> appendToQueue(List<Track> tracks) async {
+    if (tracks.isEmpty) return;
+    if (_tracks.isEmpty) {
+      await playTracks(tracks, 0);
+      return;
+    }
+    final existing = _tracks.map((track) => track.id).toSet();
+    final additions = tracks
+        .where((track) => !existing.contains(track.id))
+        .toList();
+    if (additions.isEmpty) return;
+    _tracks = List.unmodifiable([..._tracks, ...additions]);
+    queue.add(_tracks.map((track) => track.toMediaItem()).toList());
+    await _player.addAudioSources(additions.map(_audioSourceFor).toList());
+  }
+
+  /// Registers (or clears) a supplier that keeps an endless queue growing.
+  ///
+  /// The handler calls [extender] whenever playback nears the end of the
+  /// current queue, so the queue never runs dry and grows a small batch at a
+  /// time rather than all at once.
+  void setQueueExtender(Future<void> Function()? extender) {
+    _queueExtender = extender;
+  }
+
+  void _maybeExtendQueue(int index) {
+    final extender = _queueExtender;
+    if (extender == null || _extendInFlight) return;
+    if (_tracks.length - index > _endlessLookahead) return;
+    _extendInFlight = true;
+    unawaited(() async {
+      try {
+        await extender();
+      } catch (_) {
+        // The feed surfaces its own error state; keep playback uninterrupted.
+      } finally {
+        _extendInFlight = false;
+      }
+    }());
+  }
+
+  Future<void> removeFromQueue(String trackId) async {
+    if (!_tracks.any((track) => track.id == trackId)) return;
+    final wasPlaying = _player.playing;
+    final currentTrack = currentIndex != null && currentIndex! < _tracks.length
+        ? _tracks[currentIndex!]
+        : null;
+    final position = _player.position;
+    final remaining = _tracks.where((track) => track.id != trackId).toList();
+    if (remaining.isEmpty) {
+      _tracks = const [];
+      queue.add(const []);
+      mediaItem.add(null);
+      await _player.stop();
+      return;
+    }
+
+    final currentWasRemoved = currentTrack?.id == trackId;
+    final nextIndex = currentWasRemoved
+        ? (currentIndex! < remaining.length ? currentIndex! : 0)
+        : remaining.indexWhere((track) => track.id == currentTrack?.id);
+    final index = nextIndex < 0 ? 0 : nextIndex;
+    _tracks = List.unmodifiable(remaining);
+    queue.add(_tracks.map((track) => track.toMediaItem()).toList());
+    await _player.setAudioSources(
+      _tracks.map(_audioSourceFor).toList(),
+      initialIndex: index,
+      initialPosition: currentWasRemoved ? Duration.zero : position,
+    );
+    mediaItem.add(_tracks[index].toMediaItem());
+    if (wasPlaying) await _player.play();
+  }
+
+  Future<void> toggle() async {
+    if (_player.playing) {
+      await pause();
+    } else {
+      await play();
+    }
+  }
+
+  @override
+  Future<void> play() => _player.play();
+
+  @override
+  Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> stop() async {
+    await _player.stop();
+    await super.stop();
+  }
+
+  @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
+  Future<void> skipToNext() async {
+    if (_player.hasNext) await _player.seekToNext();
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (_player.position > const Duration(seconds: 3)) {
+      await _player.seek(Duration.zero);
+    } else if (_player.hasPrevious) {
+      await _player.seekToPrevious();
+    }
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    if (index < 0 || index >= _tracks.length) return;
+    await _player.seek(Duration.zero, index: index);
+    await _player.play();
+  }
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    if (shuffleMode == AudioServiceShuffleMode.all &&
+        !_player.shuffleModeEnabled) {
+      await _player.shuffle();
+    }
+    await _player.setShuffleModeEnabled(
+      shuffleMode == AudioServiceShuffleMode.all,
+    );
+    _broadcastState(_player.playbackEvent);
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    await _player.setLoopMode(switch (repeatMode) {
+      AudioServiceRepeatMode.one => LoopMode.one,
+      AudioServiceRepeatMode.all ||
+      AudioServiceRepeatMode.group => LoopMode.all,
+      _ => LoopMode.off,
+    });
+    _broadcastState(_player.playbackEvent);
+  }
+
+  @override
+  Future<List<MediaItem>> getChildren(
+    String parentMediaId, [
+    Map<String, dynamic>? options,
+  ]) async {
+    if (parentMediaId != AudioService.browsableRootId &&
+        parentMediaId != AudioService.recentRootId) {
+      return const [];
+    }
+    return (await _browseTracks()).map((track) => track.toMediaItem()).toList();
+  }
+
+  @override
+  Future<MediaItem?> getMediaItem(String mediaId) async {
+    for (final track in _tracks) {
+      if (track.id == mediaId) return track.toMediaItem();
+    }
+    for (final track in await _browseTracks()) {
+      if (track.id == mediaId) return track.toMediaItem();
+    }
+    return null;
+  }
+
+  @override
+  Future<List<MediaItem>> search(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final needle = query.trim().toLowerCase();
+    if (needle.isEmpty) return const [];
+    return (await _browseTracks())
+        .where(
+          (track) =>
+              track.title.toLowerCase().contains(needle) ||
+              track.artist.toLowerCase().contains(needle),
+        )
+        .map((track) => track.toMediaItem())
+        .toList();
+  }
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final tracks = await _browseTracks();
+    final index = tracks.indexWhere((track) => track.id == mediaId);
+    if (index >= 0) await playTracks(tracks, index);
+  }
+
+  @override
+  Future<void> playMediaItem(MediaItem mediaItem) =>
+      playFromMediaId(mediaItem.id);
+
+  @override
+  Future<void> playFromSearch(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final results = await search(query, extras);
+    if (results.isNotEmpty) await playMediaItem(results.first);
+  }
+
+  Future<List<Track>> _browseTracks() async {
+    final library = await _browseLibrary();
+    return library.isNotEmpty ? library : _tracks;
+  }
+
+  Future<List<Track>> _browseLibrary() async {
+    final cached = _libraryTracks;
+    if (cached != null) return cached;
+    try {
+      final tracks = await MediaCatalog().scanAudio();
+      if (tracks.isNotEmpty) _libraryTracks = tracks;
+      return tracks;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  void _broadcastState(PlaybackEvent event) {
+    final processingState = switch (_player.processingState) {
+      ProcessingState.idle => AudioProcessingState.idle,
+      ProcessingState.loading => AudioProcessingState.loading,
+      ProcessingState.buffering => AudioProcessingState.buffering,
+      ProcessingState.ready => AudioProcessingState.ready,
+      ProcessingState.completed => AudioProcessingState.completed,
+    };
+    playbackState.add(
+      PlaybackState(
+        controls: [
+          MediaControl.skipToPrevious,
+          _player.playing ? MediaControl.pause : MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+        },
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: processingState,
+        playing: _player.playing,
+        updatePosition: _player.position,
+        bufferedPosition: _player.bufferedPosition,
+        speed: _player.speed,
+        queueIndex: event.currentIndex,
+        repeatMode: switch (_player.loopMode) {
+          LoopMode.one => AudioServiceRepeatMode.one,
+          LoopMode.all => AudioServiceRepeatMode.all,
+          _ => AudioServiceRepeatMode.none,
+        },
+        shuffleMode: _player.shuffleModeEnabled
+            ? AudioServiceShuffleMode.all
+            : AudioServiceShuffleMode.none,
+      ),
+    );
+  }
+
+  AudioSource _audioSourceFor(Track track) {
+    if (track.isYoutube) {
+      final localPath =
+          track.downloadPath ?? downloads.localPathFor(track.videoId!);
+      if (localPath != null) {
+        return AudioSource.uri(Uri.file(localPath), tag: track.toMediaItem());
+      }
+      return YoutubeStreamAudioSource(
+        videoId: track.videoId!,
+        service: _youtube,
+        tag: track.toMediaItem(),
+      );
+    }
+    return AudioSource.uri(Uri.parse(track.path), tag: track.toMediaItem());
+  }
+}
+
+class _PlayNextShuffleOrder extends DefaultShuffleOrder {
+  _PlayNextShuffleOrder(this._initialOrder);
+
+  final List<int> _initialOrder;
+  bool _useInitialOrder = true;
+
+  @override
+  void clear() {
+    super.clear();
+    _useInitialOrder = true;
+  }
+
+  @override
+  void insert(int index, int count) {
+    if (_useInitialOrder && index == 0 && count == _initialOrder.length) {
+      indices.addAll(_initialOrder);
+      _useInitialOrder = false;
+      return;
+    }
+    _useInitialOrder = false;
+    super.insert(index, count);
+  }
+}
+
+@visibleForTesting
+List<int> playNextShuffleIndices({
+  required List<int> effectiveIndices,
+  required int currentIndex,
+  required int insertionIndex,
+  int? removedIndex,
+}) {
+  final order = <int>[];
+  for (final oldIndex in effectiveIndices) {
+    if (oldIndex == removedIndex) continue;
+    final afterRemoval = removedIndex != null && oldIndex > removedIndex
+        ? oldIndex - 1
+        : oldIndex;
+    order.add(afterRemoval >= insertionIndex ? afterRemoval + 1 : afterRemoval);
+  }
+  final currentOrderIndex = order.indexOf(currentIndex);
+  if (currentOrderIndex < 0) {
+    throw StateError('The current track is missing from the playback order.');
+  }
+  order.insert(currentOrderIndex + 1, insertionIndex);
+  return order;
+}

@@ -1,0 +1,327 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/track.dart';
+import 'mp4_tagger.dart';
+import 'youtube_service.dart';
+
+/// A persisted record of one downloaded track.
+class _DownloadEntry {
+  const _DownloadEntry({
+    required this.title,
+    required this.artist,
+    required this.durationMs,
+    required this.path,
+    required this.artworkPath,
+    required this.artworkUri,
+    required this.downloadedAt,
+  });
+
+  final String title;
+  final String artist;
+  final int durationMs;
+  final String path;
+  final String? artworkPath;
+  final String? artworkUri;
+  final int downloadedAt;
+
+  Map<String, Object?> toJson() => {
+    'title': title,
+    'artist': artist,
+    'durationMs': durationMs,
+    'path': path,
+    'artworkPath': artworkPath,
+    'artworkUri': artworkUri,
+    'downloadedAt': downloadedAt,
+  };
+
+  factory _DownloadEntry.fromJson(Map<String, dynamic> json) => _DownloadEntry(
+    title: json['title'] as String? ?? '',
+    artist: json['artist'] as String? ?? '',
+    durationMs: json['durationMs'] as int? ?? 0,
+    path: json['path'] as String? ?? '',
+    artworkPath: json['artworkPath'] as String?,
+    artworkUri: json['artworkUri'] as String?,
+    downloadedAt: json['downloadedAt'] as int? ?? 0,
+  );
+}
+
+/// Downloads YouTube tracks to app-private storage so they play offline.
+///
+/// Audio is saved under `downloads/` in the app documents directory, artwork
+/// is downloaded alongside and embedded into MP4 files as a `covr` atom (see
+/// [Mp4Tagger]). The index is persisted in SharedPreferences; entries whose
+/// files disappeared are dropped on [load].
+class DownloadStore extends ChangeNotifier {
+  DownloadStore({required this.youtube});
+
+  static const _prefsKey = 'pulse.downloads.v1';
+
+  final YoutubeService youtube;
+  final HttpClient _http = HttpClient()..autoUncompress = false;
+  final Map<String, _DownloadEntry> _entries = {};
+  final Set<String> _downloading = {};
+  final Map<String, double> _progress = {};
+  Directory? _directory;
+  bool _loaded = false;
+
+  bool get isLoaded => _loaded;
+
+  /// Loads the persisted index. Safe to call multiple times; failures (e.g.
+  /// missing plugin in tests) leave the store empty but functional.
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final encoded = preferences.getString(_prefsKey);
+      if (encoded == null) return;
+      final decoded = jsonDecode(encoded);
+      if (decoded is! Map<String, dynamic>) return;
+      await _downloadsDirectory();
+      for (final entry in decoded.entries) {
+        final videoId = entry.key;
+        final data = entry.value;
+        if (data is! Map<String, dynamic>) continue;
+        final record = _DownloadEntry.fromJson(data);
+        if (record.path.isEmpty || !await File(record.path).exists()) {
+          continue;
+        }
+        var artworkPath = record.artworkPath;
+        if (artworkPath != null && !await File(artworkPath).exists()) {
+          artworkPath = null;
+        }
+        _entries[videoId] = _DownloadEntry(
+          title: record.title,
+          artist: record.artist,
+          durationMs: record.durationMs,
+          path: record.path,
+          artworkPath: artworkPath,
+          artworkUri: record.artworkUri,
+          downloadedAt: record.downloadedAt,
+        );
+      }
+      // Drop index entries whose audio file is gone.
+      if (_entries.length != decoded.length) await _persist();
+      notifyListeners();
+    } catch (_) {
+      // Store stays empty; downloads can still be attempted.
+    }
+  }
+
+  bool isDownloaded(String? videoId) =>
+      videoId != null && _entries.containsKey(videoId);
+
+  bool isDownloading(String? videoId) =>
+      videoId != null && _downloading.contains(videoId);
+
+  double? progressFor(String? videoId) =>
+      videoId == null ? null : _progress[videoId];
+
+  /// Local file path for a downloaded video, or `null` when not downloaded.
+  String? localPathFor(String videoId) => _entries[videoId]?.path;
+
+  /// All downloaded tracks, newest first.
+  List<Track> downloadedTracks() {
+    final entries = _entries.entries.toList()
+      ..sort((a, b) => b.value.downloadedAt - a.value.downloadedAt);
+    return [
+      for (final entry in entries)
+        Track(
+          id: 'yt:${entry.key}',
+          title: entry.value.title,
+          artist: entry.value.artist,
+          path: entry.value.path,
+          durationMs: entry.value.durationMs,
+          artworkUri: entry.value.artworkPath != null
+              ? 'file://${entry.value.artworkPath}'
+              : entry.value.artworkUri,
+          videoId: entry.key,
+          downloadPath: entry.value.path,
+        ),
+    ];
+  }
+
+  /// Downloads [track]'s audio plus artwork, embeds metadata into MP4 files,
+  /// and records the result. Throws on failure; partial files are removed.
+  Future<void> download(
+    Track track, {
+    void Function(double)? onProgress,
+  }) async {
+    final videoId = track.videoId;
+    if (videoId == null) {
+      throw ArgumentError('Only YouTube tracks can be downloaded.');
+    }
+    if (_entries.containsKey(videoId) || _downloading.contains(videoId)) {
+      return;
+    }
+    await load();
+    _downloading.add(videoId);
+    _progress[videoId] = 0;
+    notifyListeners();
+
+    final directory = await _downloadsDirectory();
+    final response = await youtube.openAudioStream(videoId, null, null);
+    final isMp4 = response.contentType.contains('mp4');
+    final extension = isMp4 ? 'm4a' : 'webm';
+    final audioFile = File('${directory.path}/$videoId.$extension');
+    final partialFile = File('${audioFile.path}.part');
+    final artwork = await _downloadArtwork(track);
+    final artworkPath = artwork == null
+        ? null
+        : await _saveArtwork(videoId, artwork.bytes, artwork.extension);
+
+    var received = 0;
+    final rawLength = response.contentLength;
+    final total = rawLength != null && rawLength > 0 ? rawLength : null;
+    IOSink? sink;
+    try {
+      sink = partialFile.openWrite();
+      await for (final chunk in response.stream) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (total != null) {
+          final progress = (received / total).clamp(0.0, 1.0);
+          _progress[videoId] = progress;
+          onProgress?.call(progress);
+          if (received % (256 * 1024) < chunk.length) notifyListeners();
+        }
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      var bytes = await partialFile.readAsBytes();
+      if (isMp4) {
+        final tagged = Mp4Tagger.embedMetadata(
+          bytes,
+          artwork: artwork?.bytes,
+          title: track.title,
+          artist: track.artist,
+        );
+        if (tagged != null) bytes = tagged;
+      }
+      await audioFile.writeAsBytes(bytes, flush: true);
+      await partialFile.delete();
+
+      _entries[videoId] = _DownloadEntry(
+        title: track.title,
+        artist: track.artist,
+        durationMs: track.durationMs,
+        path: audioFile.path,
+        artworkPath: artworkPath,
+        artworkUri: track.artworkUri,
+        downloadedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      await _persist();
+    } catch (_) {
+      await sink?.close();
+      if (await partialFile.exists()) await partialFile.delete();
+      if (await audioFile.exists()) await audioFile.delete();
+      if (artworkPath != null) {
+        final file = File(artworkPath);
+        if (await file.exists()) await file.delete();
+      }
+      rethrow;
+    } finally {
+      _downloading.remove(videoId);
+      _progress.remove(videoId);
+      notifyListeners();
+    }
+  }
+
+  /// Deletes the downloaded file(s) and index entry for [videoId].
+  Future<void> remove(String videoId) async {
+    final entry = _entries.remove(videoId);
+    if (entry == null) return;
+    for (final path in [entry.path, entry.artworkPath]) {
+      if (path == null) continue;
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    }
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<Directory> _downloadsDirectory() async {
+    final cached = _directory;
+    if (cached != null) return cached;
+    final root = await getApplicationDocumentsDirectory();
+    final directory = Directory('${root.path}/downloads');
+    if (!await directory.exists()) await directory.create(recursive: true);
+    return _directory = directory;
+  }
+
+  Future<({Uint8List bytes, String extension})?> _downloadArtwork(
+    Track track,
+  ) async {
+    final uri = track.artworkUri;
+    if (uri == null ||
+        !(uri.startsWith('http://') || uri.startsWith('https://'))) {
+      return null;
+    }
+    try {
+      final request = await _http.getUrl(Uri.parse(uri));
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+      }
+      final bytes = builder.toBytes();
+      if (bytes.isEmpty) return null;
+      final isPng =
+          bytes.length > 8 &&
+          bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47;
+      return (bytes: bytes, extension: isPng ? 'png' : 'jpg');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _saveArtwork(
+    String videoId,
+    Uint8List bytes,
+    String extension,
+  ) async {
+    try {
+      final directory = await _downloadsDirectory();
+      final file = File('${directory.path}/art_$videoId.$extension');
+      await file.writeAsBytes(bytes, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _persist() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(
+        _prefsKey,
+        jsonEncode({
+          for (final entry in _entries.entries) entry.key: entry.value.toJson(),
+        }),
+      );
+    } catch (_) {
+      // Persistence is best-effort; the in-memory index still works.
+    }
+  }
+
+  void disposeStore() {
+    _http.close(force: true);
+    dispose();
+  }
+}

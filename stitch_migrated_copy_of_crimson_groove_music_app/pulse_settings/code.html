@@ -1,0 +1,311 @@
+<!DOCTYPE html><html class="dark" lang="en"><head>
+  <meta charset="utf-8">
+  <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
+  <meta content="mobile_stack" name="shell-type">
+  <link href="https://fonts.googleapis.com" rel="preconnect">
+  <link crossorigin href="https://fonts.gstatic.com" rel="preconnect">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet">
+  <style data-stitch-css-vh="0b180d7635773386===
+    @layer base {
+      html, body { width: 100vw; margin: 0; padding: 0; background-color: #131317; color: #e4e1e7; }
+      body { overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent; min-height: max(884px, 100dvh); }
+      .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+      .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+      main &gt; :first-child { margin-top: 0 !important; }
+      main &gt; :last-child { margin-bottom: 0 !important; }
+    }
+    ::-webkit-scrollbar { display: none; }
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+  ">
+    @layer base {
+      html, body { width: 100vw; margin: 0; padding: 0; background-color: #131317; color: #e4e1e7; }
+      body { overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent; min-height: max(884px, 884px); }
+      .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+      .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+      main > :first-child { margin-top: 0 !important; }
+      main > :last-child { margin-bottom: 0 !important; }
+    }
+    ::-webkit-scrollbar { display: none; }
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+  </style>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "tertiary-fixed": "#ffdad5",
+            "outline": "#ad8887",
+            "inverse-surface": "#e4e1e7",
+            "on-tertiary": "#690003",
+            "inverse-on-surface": "#303034",
+            "on-error-container": "#ffdad6",
+            "on-primary-container": "#5b000f",
+            "on-secondary-fixed": "#400010",
+            "primary-fixed": "#ffdad9",
+            "surface-container-highest": "#353439",
+            "surface": "#131317",
+            "on-secondary-container": "#ff9da7",
+            "on-primary-fixed-variant": "#92001f",
+            "on-tertiary-fixed": "#410001",
+            "secondary-fixed": "#ffdadc",
+            "background": "#131317",
+            "on-surface-variant": "#e6bdbb",
+            "outline-variant": "#5d3f3f",
+            "secondary-container": "#822939",
+            "on-tertiary-container": "#5c0002",
+            "surface-container-high": "#2a292e",
+            "on-tertiary-fixed-variant": "#930007",
+            "error": "#ffb4ab",
+            "surface-variant": "#353439",
+            "surface-container": "#1f1f23",
+            "primary-fixed-dim": "#ffb3b2",
+            "on-secondary": "#610f21",
+            "secondary": "#ffb2b9",
+            "surface-tint": "#ffb3b2",
+            "on-background": "#e4e1e7",
+            "tertiary-container": "#ff5447",
+            "on-secondary-fixed-variant": "#7f2736",
+            "secondary-fixed-dim": "#ffb2b9",
+            "inverse-primary": "#bf002b",
+            "tertiary-fixed-dim": "#ffb4aa",
+            "on-primary-fixed": "#410008",
+            "primary-container": "#ff525d",
+            "on-surface": "#e4e1e7",
+            "tertiary": "#ffb4aa",
+            "surface-dim": "#131317",
+            "surface-bright": "#39393d",
+            "error-container": "#93000a",
+            "primary": "#ffb3b2",
+            "on-primary": "#680013",
+            "surface-container-low": "#1b1b1f",
+            "on-error": "#690005",
+            "surface-container-lowest": "#0e0e12"
+          },
+          borderRadius: { DEFAULT: "0.25rem", lg: "0.5rem", xl: "0.75rem", "2xl": "1rem", "3xl": "1.5rem", full: "9999px" },
+          spacing: { gutter: "1rem", "margin-md": "1.5rem", "gutter-lg": "2rem", "space-lg": "1.5rem", "margin-lg": "2.5rem", margin: "1rem", "space-xs": "0.25rem", "space-xl": "2rem", "gutter-md": "1.5rem", "space-sm": "0.5rem", "space-md": "1rem" },
+          fontFamily: { "body-sm": ["Inter"], "headline-lg": ["Inter"], "headline-lg-mobile": ["Inter"], "label-lg": ["Inter"], "headline-xl": ["Inter"], "headline-xl-mobile": ["Inter"], "label-md": ["Inter"], "headline-md": ["Inter"], "label-sm": ["Inter"], "headline-sm": ["Inter"], "body-lg": ["Inter"], "body-md": ["Inter"] },
+          fontSize: {
+            "body-sm": ["12px", { lineHeight: "16px", fontWeight: "400" }],
+            "headline-lg": ["32px", { lineHeight: "40px", fontWeight: "700" }],
+            "headline-lg-mobile": ["24px", { lineHeight: "32px", fontWeight: "700" }],
+            "label-lg": ["14px", { lineHeight: "20px", fontWeight: "600" }],
+            "headline-xl": ["40px", { lineHeight: "48px", fontWeight: "800" }],
+            "headline-xl-mobile": ["30px", { lineHeight: "36px", fontWeight: "800" }],
+            "label-md": ["12px", { lineHeight: "16px", fontWeight: "500" }],
+            "headline-md": ["22px", { lineHeight: "28px", fontWeight: "600" }],
+            "label-sm": ["11px", { lineHeight: "14px", fontWeight: "500" }],
+            "headline-sm": ["18px", { lineHeight: "24px", fontWeight: "600" }],
+            "body-lg": ["16px", { lineHeight: "24px", fontWeight: "400" }],
+            "body-md": ["14px", { lineHeight: "20px", fontWeight: "400" }]
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="bg-surface text-on-surface flex flex-col min-h-[884px] selection:bg-primary selection:text-on-primary" data-stitch-vh="min-h-[884px]===min-h-screen">
+  <!-- Contextual Stack Header -->
+  <header class="fixed top-0 inset-x-0 z-50 bg-surface/85 backdrop-blur-xl pt-safe shadow-[0_4px_24px_rgba(0,0,0,0.4)]">
+    <div class="h-16 px-gutter flex items-center justify-between gap-space-sm">
+      <div class="flex items-center gap-space-sm">
+        <button aria-label="Go Back" class="w-11 h-11 -ml-space-xs flex items-center justify-center rounded-full text-on-surface hover:bg-surface-container-highest transition-colors" onclick="history.back()" type="button">
+          <span class="material-symbols-outlined text-2xl">arrow_back</span>
+        </button>
+        <div class="w-8 h-8 rounded-lg bg-primary-container flex items-center justify-center shadow-[0_0_12px_rgba(255,82,93,0.4)]">
+          <span class="material-symbols-outlined text-on-primary-container text-xl" style="font-variation-settings: &#39;FILL&#39; 1;">graphic_eq</span>
+        </div>
+        <h1 class="text-headline-sm font-headline-sm tracking-tight text-on-surface">Settings</h1>
+      </div>
+      <div class="flex items-center gap-space-xs">
+        <button aria-label="Help" class="w-11 h-11 flex items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface transition-colors" type="button">
+          <span class="material-symbols-outlined text-2xl">help_outline</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 w-full bg-surface pt-20 pb-10 px-gutter">
+    <div class="flex flex-col w-full space-y-6">
+      <!-- Identity Block -->
+      <section class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-secondary-container/70 via-surface-container-high to-surface-container p-4 shadow-lg">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <img alt="Alex Mercer" class="w-14 h-14 rounded-2xl object-cover flex-shrink-0 shadow-md" src="https://lh3.googleusercontent.com/aida/ALJJyrCjNmkVdidGtJhmR7HjuP74_MxZMcdUeLe2vCX_7pHsT-QdskEoodwoVRXO9hzVh9puQljbRrFjZOJwJ4h5z2VizRfqkq6S6-4PF0HVscXPefAxFLyzNsp2jaNwnMbynYIVu4jaHtEOMdi6YJIDd4fBxHO1IRQeC8a5wcBz2xk9FvjgpRZd7GkvWnqF9d7uxh8AUd25FRkPFWEtD4-N-pX6vgBg6UPsfPRvqyrLb5709HlM">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <h2 class="text-headline-sm font-headline-sm text-on-surface truncate">Alex Mercer</h2>
+                <span class="px-2 py-0.5 rounded-full bg-primary-container text-on-primary-container text-label-sm font-label-sm font-semibold">HI-FI PRO</span>
+              </div>
+              <p class="text-body-sm font-body-sm text-on-surface-variant truncate mt-0.5">alex.mercer@pulsemusic.io</p>
+            </div>
+          </div>
+          <button class="px-3.5 py-2 rounded-xl bg-surface-container-highest hover:bg-surface-bright text-on-surface text-label-sm font-label-sm font-semibold flex-shrink-0 transition-colors" type="button">
+            Manage
+          </button>
+        </div>
+      </section>
+
+      <!-- Audio & Playback Section -->
+      <section class="space-y-2.5">
+        <h3 class="text-label-md font-label-md text-primary uppercase tracking-wider px-1">Audio &amp; Playback</h3>
+        <div class="bg-surface-container-low rounded-2xl divide-y divide-outline-variant/25 overflow-hidden">
+          <!-- Streaming Quality -->
+          <div class="p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-surface-container transition-colors">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                <span class="material-symbols-outlined text-xl">high_quality</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-label-lg font-label-lg text-on-surface">Streaming Quality</p>
+                <p class="text-body-sm font-body-sm text-on-surface-variant">Lossless 24-bit / 96kHz FLAC</p>
+              </div>
+            </div>
+            <span class="material-symbols-outlined text-on-surface-variant text-xl">chevron_right</span>
+          </div>
+
+          <!-- Spatial Audio Toggle -->
+          <div class="p-4 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                <span class="material-symbols-outlined text-xl">spatial_audio_off</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-label-lg font-label-lg text-on-surface">Dolby Atmos Spatial</p>
+                <p class="text-body-sm font-body-sm text-on-surface-variant">Dynamic head tracking enabled</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+              <input checked class="sr-only peer" type="checkbox">
+              <div class="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-5 after:content-[&#39;&#39;] after:absolute after:top-1 after:left-1 after:bg-on-surface-variant peer-checked:after:bg-on-primary-container after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+            </label>
+          </div>
+
+          <!-- Crossfade MD3 Seekbar -->
+          <div class="p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                  <span class="material-symbols-outlined text-xl">tune</span>
+                </div>
+                <div>
+                  <p class="text-label-lg font-label-lg text-on-surface">Crossfade</p>
+                  <p class="text-body-sm font-body-sm text-on-surface-variant">Smooth transition between tracks</p>
+                </div>
+              </div>
+              <span class="text-label-lg font-label-lg text-primary font-mono tabular-nums" id="crossfade-val">6s</span>
+            </div>
+            <div class="relative h-7 flex items-center cursor-pointer select-none pl-1" id="crossfade-slider">
+              <div class="h-2 bg-primary-container rounded-l-full rounded-r transition-none" id="crossfade-bar" style="width: 50%;"></div>
+              <div class="w-1.5 h-6 rounded-full bg-primary-fixed shadow-[0_0_10px_rgba(255,82,93,0.8)] mx-1.5 flex-shrink-0"></div>
+              <div class="flex-1 h-2 bg-surface-container-highest rounded-r-full rounded-l relative flex items-center">
+                <span class="absolute right-1.5 w-1 h-1 rounded-full bg-primary/80"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Gapless Playback -->
+          <div class="p-4 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                <span class="material-symbols-outlined text-xl">graphic_eq</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-label-lg font-label-lg text-on-surface">Gapless Playback</p>
+                <p class="text-body-sm font-body-sm text-on-surface-variant">Eliminate silence between album tracks</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+              <input checked class="sr-only peer" type="checkbox">
+              <div class="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-5 after:content-[&#39;&#39;] after:absolute after:top-1 after:left-1 after:bg-on-surface-variant peer-checked:after:bg-on-primary-container after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Video & Downloads Section -->
+      <section class="space-y-2.5">
+        <h3 class="text-label-md font-label-md text-primary uppercase tracking-wider px-1">Video &amp; Downloads</h3>
+        <div class="bg-surface-container-low rounded-2xl divide-y divide-outline-variant/25 overflow-hidden">
+          <div class="p-4 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                <span class="material-symbols-outlined text-xl">smart_display</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-label-lg font-label-lg text-on-surface">4K HDR Video Playback</p>
+                <p class="text-body-sm font-body-sm text-on-surface-variant">Stream music videos in Ultra HD</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+              <input checked class="sr-only peer" type="checkbox">
+              <div class="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-5 after:content-[&#39;&#39;] after:absolute after:top-1 after:left-1 after:bg-on-surface-variant peer-checked:after:bg-on-primary-container after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+            </label>
+          </div>
+
+          <div class="p-4 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                <span class="material-symbols-outlined text-xl">wifi</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-label-lg font-label-lg text-on-surface">Download over Wi-Fi Only</p>
+                <p class="text-body-sm font-body-sm text-on-surface-variant">Pause offline sync on cellular</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+              <input checked class="sr-only peer" type="checkbox">
+              <div class="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-5 after:content-[&#39;&#39;] after:absolute after:top-1 after:left-1 after:bg-on-surface-variant peer-checked:after:bg-on-primary-container after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+            </label>
+          </div>
+
+          <div class="p-4 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary flex-shrink-0">
+                <span class="material-symbols-outlined text-xl">storage</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-label-lg font-label-lg text-on-surface">Offline Cache</p>
+                <p class="text-body-sm font-body-sm text-on-surface-variant">3.2 GB of 128 GB used</p>
+              </div>
+            </div>
+            <button class="px-3.5 py-1.5 rounded-xl bg-secondary-container text-on-secondary-container text-label-sm font-label-sm font-semibold hover:bg-primary-container hover:text-on-primary-container transition-colors flex-shrink-0" type="button">
+              Clear Cache
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Destructive / Sign Out Action Isolated at Bottom -->
+      <section class="pt-2">
+        <button class="w-full py-3.5 rounded-2xl bg-error-container/40 hover:bg-error-container/70 text-error text-label-lg font-label-lg flex items-center justify-center gap-2 transition-colors" type="button">
+          <span class="material-symbols-outlined text-xl">logout</span>
+          <span>Sign Out</span>
+        </button>
+        <p class="text-center text-label-sm font-label-sm text-on-surface-variant/70 mt-3">Pulse Music v4.2.0 • MD3 Kinetic Obsidian</p>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const slider = document.getElementById('crossfade-slider');
+      const bar = document.getElementById('crossfade-bar');
+      const val = document.getElementById('crossfade-val');
+      if (slider && bar && val) {
+        slider.addEventListener('click', (e) => {
+          const rect = slider.getBoundingClientRect();
+          let pct = ((e.clientX - rect.left) / rect.width) * 100;
+          pct = Math.max(5, Math.min(95, pct));
+          bar.style.width = pct + '%';
+          const secs = Math.round((pct / 100) * 12);
+          val.textContent = secs + 's';
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>
