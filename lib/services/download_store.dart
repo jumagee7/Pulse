@@ -92,7 +92,7 @@ class DownloadStore extends ChangeNotifier {
     final line = '${DateTime.now().toIso8601String()} $message';
     _diagnosticLog.add(line);
     if (_diagnosticLog.length > 120) _diagnosticLog.removeAt(0);
-    _recordDiagnostic(message);
+    debugPrint(message);
   }
 
   final YoutubeService youtube;
