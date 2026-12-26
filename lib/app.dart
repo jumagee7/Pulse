@@ -905,7 +905,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
     }
 
     final selectedTrack = currentTrack;
-    await showModalBottomSheet<void>(
+    await GoogleCastDiscoveryManager.instance.startDiscovery(activeScan: true);
+    try {
+      await showModalBottomSheet<void>(
       context: context,
       backgroundColor: pulseSurface,
       isScrollControlled: true,
@@ -1031,7 +1033,10 @@ class _PulseAppShellState extends State<_PulseAppShell>
           ),
         ),
       ),
-    );
+      );
+    } finally {
+      await GoogleCastDiscoveryManager.instance.stopDiscovery();
+    }
   }
 
   Future<void> _showTrackOptions(Track track) async {
