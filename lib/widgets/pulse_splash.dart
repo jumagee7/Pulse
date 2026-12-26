@@ -54,7 +54,7 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
     animation: _controller,
     builder: (context, _) {
       final progress = _controller.value;
-      final barsOpacity = (1 - (progress / 0.58)).clamp(0.0, 1.0);
+      final barsOpacity = (1 - (progress / 0.66)).clamp(0.0, 1.0);
       final nameProgress = ((progress - 0.68) / 0.30).clamp(0.0, 1.0);
       final dismiss = progress >= 1;
       return IgnorePointer(
@@ -145,20 +145,21 @@ class _PulseWavePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = color
+      ..color = color.withValues(alpha: 1 - morph * 0.35)
       ..strokeWidth = 5.2
       ..strokeCap = StrokeCap.round;
     const count = 27;
     final centerX = size.width / 2;
     final centerY = size.height / 2;
     final phase = progress * math.pi * 8;
+    final morph = ((progress - 0.34) / 0.32).clamp(0.0, 1.0);
     for (var i = 0; i < count; i++) {
       final normalized = (i - (count - 1) / 2) / ((count - 1) / 2);
       final envelope = math.exp(-normalized * normalized * 2.8);
       final wave = (math.sin(i * 0.72 - phase) * 0.5 + 0.5);
       final pulse = 0.25 + wave * 0.75;
-      final height = (8 + 68 * envelope * pulse).clamp(8.0, 76.0);
-      final x = centerX + (i - (count - 1) / 2) * 6.7;
+      final height = (8 + 68 * envelope * pulse) * (1 - morph * 0.88);
+      final x = centerX + (i - (count - 1) / 2) * 6.7 * (1 - morph * 0.96);
       canvas.drawLine(
         Offset(x, centerY - height / 2),
         Offset(x, centerY + height / 2),
