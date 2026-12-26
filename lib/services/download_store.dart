@@ -223,23 +223,23 @@ class DownloadStore extends ChangeNotifier {
 
       var offset = partialFile == null ? 0 : await partialFile.length();
       _receivedBytes[videoId] = offset;
-      var chunked = false;
+      String? chunkedExtension;
       try {
-        chunked = await _downloadInChunks(
+        chunkedExtension = await _downloadInChunks(
           videoId: videoId,
           partialFile: partialFile ?? File('${directory.path}/$videoId.chunked.part'),
           resumeOffset: offset,
           onProgress: onProgress,
         );
-        if (chunked) {
+        if (chunkedExtension != null) {
           partialFile ??= File('${directory.path}/$videoId.chunked.part');
-          extension = 'm4a';
+          extension = chunkedExtension;
         }
       } on UnsupportedError {
-        chunked = false;
+        chunkedExtension = null;
       }
-      if (chunked) {
-        final resolvedExtension = 'm4a';
+      if (chunkedExtension != null) {
+        final resolvedExtension = chunkedExtension;
         audioFile = File('${directory.path}/$videoId.$resolvedExtension');
         if (await audioFile.exists()) await audioFile.delete();
         await partialFile!.rename(audioFile.path);
@@ -406,7 +406,7 @@ class DownloadStore extends ChangeNotifier {
     }
   }
 
-  Future<bool> _downloadInChunks({
+  Future<String?> _downloadInChunks({
     required String videoId,
     required File partialFile,
     required int resumeOffset,
@@ -414,16 +414,27 @@ class DownloadStore extends ChangeNotifier {
   }) async {
     const chunkSize = 2 * 1024 * 1024;
     const concurrency = 3;
+    // A legacy partial file is a contiguous prefix. Keep resuming it with the
+    // sequential path; a parallel sparse file cannot safely use file.length
+    // as its resume offset after interruption.
+    if (resumeOffset > 0) return null;
 
     StreamAudioResponse probe;
     try {
       probe = await youtube.openDownloadRange(videoId, resumeOffset, resumeOffset);
     } on UnsupportedError {
-      return false;
+      return null;
     }
     final total = probe.sourceLength;
+    final extension = probe.contentType.toLowerCase().contains('mp4')
+        ? 'm4a'
+        : 'webm';
     await probe.stream.drain<void>();
-    if (total == null || total <= resumeOffset) return false;
+    if (total == null || total <= resumeOffset) return null;
+    if ((partialFile.path.endsWith('.m4a.part') && extension != 'm4a') ||
+        (partialFile.path.endsWith('.webm.part') && extension != 'webm')) {
+      return null;
+    }
     _totalBytes[videoId] = total;
 
     final ranges = <(int, int)>[];
@@ -432,7 +443,6 @@ class DownloadStore extends ChangeNotifier {
     }
     var nextRange = 0;
     var completedBytes = resumeOffset;
-    final progressLock = Object();
 
     Future<void> worker() async {
       while (true) {
@@ -486,16 +496,24 @@ class DownloadStore extends ChangeNotifier {
       }
     }
 
-    await Future.wait(List.generate(
-      concurrency < ranges.length ? concurrency : ranges.length,
-      (_) => worker(),
-    ));
-    if (await partialFile.length() != total) {
-      throw HttpException('Chunked download size verification failed.');
+    try {
+      await Future.wait(List.generate(
+        concurrency < ranges.length ? concurrency : ranges.length,
+        (_) => worker(),
+      ));
+      if (await partialFile.length() != total) {
+        throw HttpException('Chunked download size verification failed.');
+      }
+    } catch (_) {
+      // Parallel writes can leave holes in a sparse file. Never treat its
+      // length as a resumable prefix; discard it and let the next attempt
+      // start cleanly rather than publishing corrupt audio.
+      if (await partialFile.exists()) await partialFile.delete();
+      rethrow;
     }
     _receivedBytes[videoId] = total;
     _progress[videoId] = 1;
-    return true;
+    return extension;
   }
 
   /// Deletes the downloaded file(s) and index entry for [videoId].
