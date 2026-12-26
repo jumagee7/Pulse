@@ -7,6 +7,7 @@ import 'package:video_player/video_player.dart' hide VideoTrack;
 
 import '../models/track.dart';
 import '../services/library_store.dart';
+import '../services/music_handler.dart';
 import '../services/cast_service.dart';
 import '../widgets/pulse_widgets.dart';
 
@@ -619,6 +620,7 @@ class LocalVideoPlayerScreen extends StatefulWidget {
     super.key,
     required this.video,
     required this.videos,
+    required this.handler,
     required this.onPlayVideo,
     required this.initialPosition,
     required this.onPositionChanged,
@@ -626,6 +628,7 @@ class LocalVideoPlayerScreen extends StatefulWidget {
 
   final VideoTrack video;
   final List<VideoTrack> videos;
+  final PulseAudioHandler handler;
   final ValueChanged<VideoTrack> onPlayVideo;
   final Duration initialPosition;
   final ValueChanged<Duration> onPositionChanged;
@@ -737,7 +740,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                               try {
                                 await GoogleCastSessionManager.instance
                                     .startSessionWithDevice(device);
-                                await PulseCastService.instance.castVideo(widget.video);
+                                await PulseCastService.instance.castVideo(widget.video, widget.handler);
                                 await _controller.pause();
                                 if (mounted) {
                                   setState(() {
