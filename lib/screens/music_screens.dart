@@ -899,67 +899,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
               onRefresh: widget.onRefresh ?? () async {},
               color: pulseRed,
               backgroundColor: pulseCard,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  0,
-                  20,
-                  widget.bottomContentInset,
-                ),
-                children: [
-                if (widget.showPlaylistsOnly) ...[
-                  if (widget.playlists.isEmpty)
-                    _CollectionCard(
-                      icon: Icons.add_rounded,
-                      title: 'Create your first playlist',
-                      subtitle: 'Group songs for any mood',
-                      color: pulseRed,
-                      onTap: widget.onCreatePlaylist,
-                    )
-                  else
-                    for (final playlist in widget.playlists)
-                      _CollectionCard(
-                        icon: Icons.queue_music_rounded,
-                        title: playlist.name,
-                        subtitle:
-                            '${playlist.trackIds.length} ${playlist.trackIds.length == 1 ? 'track' : 'tracks'}  •  On this device',
-                        color: pulseRed,
-                        seed: playlist.id.hashCode,
-                        artworkUri: _playlistArtworkTrack(playlist)?.artworkUri,
-                        mediaUri: _playlistArtworkTrack(playlist)?.path,
-                        onTap: () => widget.onPlaylistTap(playlist),
-                      ),
-                ] else if (visibleTracks.isEmpty)
-                  _ScreenEmpty(
-                    icon: widget.showDownloads
-                        ? Icons.download_outlined
-                        : widget.showLiked
-                        ? Icons.favorite_border
-                        : Icons.library_music,
-                    title: widget.showDownloads
-                        ? 'No downloads yet'
-                        : widget.showLiked
-                        ? 'No liked songs yet'
-                        : 'Your library is empty',
-                    message: widget.showDownloads
-                        ? 'Download songs from Discover to play them offline.'
-                        : widget.showLiked
-                        ? 'Use a song’s actions to add it to Liked Songs.'
-                        : 'Scan your device to find audio files.',
-                  )
-                else
-                  for (var index = 0; index < visibleTracks.length; index++)
-                    _songEntry(
-                      track: visibleTracks[index],
-                      index: index,
-                      queue: visibleTracks,
-                      isPlaying:
-                          widget.isPlaying &&
-                          widget.currentTrackId == visibleTracks[index].id,
-                    ),
-                ],
-              ),
+              child: widget.showPlaylistsOnly
+                  ? ListView.builder(physics: const AlwaysScrollableScrollPhysics(), padding: EdgeInsets.fromLTRB(20,0,20,widget.bottomContentInset), itemCount: widget.playlists.isEmpty ? 1 : widget.playlists.length, itemBuilder: (context,index) {
+                      if (widget.playlists.isEmpty) return _CollectionCard(icon: Icons.add_rounded,title:'Create your first playlist',subtitle:'Group songs for any mood',color:pulseRed,onTap:widget.onCreatePlaylist);
+                      final playlist=widget.playlists[index]; final art=_playlistArtworkTrack(playlist);
+                      return _CollectionCard(icon:Icons.queue_music_rounded,title:playlist.name,subtitle:'${playlist.trackIds.length} ${playlist.trackIds.length==1?'track':'tracks'}  •  On this device',color:pulseRed,seed:playlist.id.hashCode,artworkUri:art?.artworkUri,mediaUri:art?.path,onTap:()=>widget.onPlaylistTap(playlist));
+                    })
+                  : visibleTracks.isEmpty
+                  ? ListView(physics:const AlwaysScrollableScrollPhysics(),padding:EdgeInsets.fromLTRB(20,0,20,widget.bottomContentInset),children:[_ScreenEmpty(icon:widget.showDownloads?Icons.download_outlined:widget.showLiked?Icons.favorite_border:Icons.library_music,title:widget.showDownloads?'No downloads yet':widget.showLiked?'No liked songs yet':'Your library is empty',message:widget.showDownloads?'Download songs from Discover to play them offline.':widget.showLiked?'Use a song’s actions to add it to Liked Songs.':'Scan your device to find audio files.')])
+                  : ListView.builder(physics:const AlwaysScrollableScrollPhysics(),padding:EdgeInsets.fromLTRB(20,0,20,widget.bottomContentInset),itemCount:visibleTracks.length,itemBuilder:(context,index)=>_songEntry(track:visibleTracks[index],index:index,queue:visibleTracks,isPlaying:widget.isPlaying&&widget.currentTrackId==visibleTracks[index].id)),
             ),
           ),
         ],
