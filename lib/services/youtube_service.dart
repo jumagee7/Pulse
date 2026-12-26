@@ -23,6 +23,10 @@ class YoutubeService {
     ..autoUncompress = false
     ..connectionTimeout = const Duration(seconds: 20);
   final Map<String, _CachedAudioStream> _audioCache = {};
+  // Coalesce simultaneous loads for the same video. just_audio can issue
+  // overlapping range requests while preparing a source; without this guard
+  // each request may trigger a separate NewPipe extraction.
+  final Map<String, Future<_CachedAudioStream>> _audioResolutions = {};
   final List<String> _diagnostics = [];
 
   List<String> get diagnostics => List.unmodifiable(_diagnostics);
@@ -97,6 +101,21 @@ class YoutubeService {
       return cached;
     }
 
+    final pending = _audioResolutions[videoId];
+    if (pending != null) return pending;
+
+    final resolution = _extractAudioStream(videoId);
+    _audioResolutions[videoId] = resolution;
+    try {
+      return await resolution;
+    } finally {
+      if (identical(_audioResolutions[videoId], resolution)) {
+        _audioResolutions.remove(videoId);
+      }
+    }
+  }
+
+  Future<_CachedAudioStream> _extractAudioStream(String videoId) async {
     try {
       final info = await _extractor.getStreamInfo(
         'https://www.youtube.com/watch?v=$videoId',
