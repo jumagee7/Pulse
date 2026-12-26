@@ -111,7 +111,9 @@ class LibraryStore {
     }
     final enabled = decoded['enabled'];
     final rawGains = decoded['gains'];
+    final preset = decoded['preset'];
     if ((enabled != null && enabled is! bool) ||
+        (preset != null && preset is! String) ||
         (rawGains != null && rawGains is! Map<String, dynamic>)) {
       throw const FormatException('Saved equalizer settings are invalid.');
     }
@@ -126,12 +128,15 @@ class LibraryStore {
     }
     return EqualizerSettings(
       enabled: enabled as bool?,
+      preset: preset as String?,
       gains: Map.unmodifiable(gains),
     );
   }
 
   Future<void> saveEqualizerSettings({
     bool? enabled,
+    String? preset,
+    bool clearPreset = false,
     Map<String, double>? gains,
   }) async {
     if (gains != null && gains.values.any((gain) => !gain.isFinite)) {
@@ -143,6 +148,7 @@ class LibraryStore {
       _equalizerKey,
       jsonEncode({
         'enabled': enabled ?? current.enabled,
+        'preset': clearPreset ? null : (preset ?? current.preset),
         'gains': gains ?? current.gains,
       }),
     );
@@ -270,9 +276,14 @@ class LibraryStore {
 }
 
 class EqualizerSettings {
-  const EqualizerSettings({this.enabled, this.gains = const {}});
+  const EqualizerSettings({
+    this.enabled,
+    this.preset,
+    this.gains = const {},
+  });
 
   final bool? enabled;
+  final String? preset;
   final Map<String, double> gains;
 }
 
