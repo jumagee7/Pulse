@@ -77,6 +77,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _showLikedOnly = false;
   bool _showPlaylistsOnly = false;
   bool _showDownloadsOnly = false;
+  int _nowPlayingReturnTab = 0;
   int _lastSavedPositionBucket = -1;
   int _lastVideoPositionBucket = -1;
   String? _loadingError;
@@ -556,7 +557,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
         (candidate) => candidate.id == track.id,
       );
       await widget.handler.playTracks(actualQueue, index < 0 ? 0 : index);
-      if (mounted) setState(() => _tab = 3);
     } on PlayerException catch (error) {
       _logDiagnosticEvent(
         'play "${track.id}" failed: code=${error.code} '
@@ -1306,7 +1306,12 @@ class _PulseAppShellState extends State<_PulseAppShell>
                                     bottom: 0,
                                     child: PulseMiniPlayer(
                                       handler: widget.handler,
-                                      onOpen: () => setState(() => _tab = 3),
+                                      onOpen: () => setState(() {
+                                        _nowPlayingReturnTab = _tab == 3
+                                            ? _nowPlayingReturnTab
+                                            : _tab;
+                                        _tab = 3;
+                                      }),
                                       isFavorite: (id) =>
                                           _favorites.contains(id),
                                       onFavorite: _toggleFavorite,
@@ -1333,7 +1338,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
   ) => IndexedStack(
     index: _tab,
     children: [
-      HomeScreen(
+      AnimatedBuilder(
+        animation: pulseThemePalette,
+        builder: (context, _) => HomeScreen(
         tracks: _tracks,
         playlists: _playlists,
         onPlay: _playTrack,
@@ -1375,6 +1382,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         isPlaying: isPlaying,
         songDisplayStyle: _songDisplayStyle,
         bottomContentInset: bottomContentInset,
+      ),
       ),
       SearchScreen(
         tracks: _tracks,
@@ -1421,11 +1429,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         onScan: _scanMedia,
         onQueue: _showQueue,
         onCollapse: () => setState(() {
-          _showLikedOnly = false;
-          _showPlaylistsOnly = false;
-          _showDownloadsOnly = false;
-          _selectedNavIndex = 1;
-          _tab = 2;
+          _tab = _nowPlayingReturnTab;
         }),
         onCast: () =>
             _showMessage('Casting is not available for local playback yet.'),
@@ -1827,7 +1831,9 @@ class _SettingsScreenState extends State<_SettingsScreen>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pulseThemePalette,
+    builder: (context, _) => Scaffold(
     body: SafeArea(
       child: Column(
         children: [
@@ -1987,6 +1993,7 @@ class _SettingsScreenState extends State<_SettingsScreen>
         ],
       ),
     ),
+  ),
   );
 }
 
