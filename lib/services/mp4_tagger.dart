@@ -23,17 +23,29 @@ class Mp4Tagger {
     }
     final topLevel = _parseBoxes(data, 0, data.length);
     _Box? moov;
-    int? mdatEnd;
+    int? firstMdatStart;
     for (final box in topLevel) {
       if (box.type == 'moov') moov = box;
-      if (box.type == 'mdat') mdatEnd = box.end;
+      if (box.type == 'mdat' &&
+          (firstMdatStart == null || box.start < firstMdatStart)) {
+        firstMdatStart = box.start;
+      }
     }
     if (moov == null) return null;
-    if (mdatEnd != null && moov.start < mdatEnd) return null;
 
     final payload = data.sublist(moov.payloadStart, moov.end);
-    final taggedPayload = _tagMoovPayload(payload, artwork, title, artist);
+    var taggedPayload = _tagMoovPayload(payload, artwork, title, artist);
     if (taggedPayload == null) return null;
+
+    // If moov is before media data, enlarging it shifts every absolute
+    // stco/co64 chunk offset. Adjust those offsets before writing the atom.
+    if (firstMdatStart != null && moov.start < firstMdatStart) {
+      final delta = 8 + taggedPayload.length - moov.size;
+      if (delta != 0) {
+        taggedPayload = Uint8List.fromList(taggedPayload);
+        _adjustChunkOffsets(taggedPayload, 0, taggedPayload.length, delta);
+      }
+    }
 
     final out = BytesBuilder(copy: false)
       ..add(data.sublist(0, moov.start))
@@ -179,6 +191,53 @@ class Mp4Tagger {
       items.add(_textBox('©ART', artist));
     }
     return _box('ilst', items.toBytes());
+  }
+
+  static const _containerTypes = {
+    'moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'dinf',
+    'udta', 'meta', 'mvex', 'moof', 'traf',
+  };
+
+  static void _adjustChunkOffsets(
+    Uint8List data,
+    int start,
+    int end,
+    int delta,
+  ) {
+    for (final box in _parseBoxes(data, start, end)) {
+      if (box.type == 'stco' || box.type == 'co64') {
+        final countOffset = box.payloadStart + 4;
+        if (countOffset + 4 > box.end) continue;
+        final count = _u32At(data, countOffset);
+        final entrySize = box.type == 'stco' ? 4 : 8;
+        final entriesStart = countOffset + 4;
+        if (entriesStart + count * entrySize > box.end) continue;
+        for (var i = 0; i < count; i++) {
+          final offset = entriesStart + i * entrySize;
+          if (entrySize == 4) {
+            final updated = _u32At(data, offset) + delta;
+            if (updated < 0 || updated > 0xFFFFFFFF) {
+              throw FormatException('MP4 stco offset overflow.');
+            }
+            data[offset] = (updated >> 24) & 0xFF;
+            data[offset + 1] = (updated >> 16) & 0xFF;
+            data[offset + 2] = (updated >> 8) & 0xFF;
+            data[offset + 3] = updated & 0xFF;
+          } else {
+            final view = ByteData.sublistView(data);
+            final current = view.getUint64(offset, Endian.big);
+            final updated = current + delta;
+            if (updated < 0) throw FormatException('MP4 co64 offset underflow.');
+            view.setUint64(offset, updated, Endian.big);
+          }
+        }
+      } else if (_containerTypes.contains(box.type)) {
+        final childStart = box.payloadStart + (box.type == 'meta' ? 4 : 0);
+        if (childStart <= box.end) {
+          _adjustChunkOffsets(data, childStart, box.end, delta);
+        }
+      }
+    }
   }
 
   static Uint8List _textBox(String type, String text) =>

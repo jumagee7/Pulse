@@ -85,15 +85,16 @@ void main() {
     expect(text, contains('FAKEMEDIA'));
   });
 
-  test('returns null when moov precedes mdat', () {
-    expect(
-      Mp4Tagger.embedMetadata(
-        _sampleFile(moovAfterMdat: false),
-        artwork: jpeg,
-        title: 'T',
-      ),
-      isNull,
+  test('embeds tags and preserves media offsets when moov precedes mdat', () {
+    final tagged = Mp4Tagger.embedMetadata(
+      _sampleFile(moovAfterMdat: false),
+      artwork: jpeg,
+      title: 'T',
     );
+    expect(tagged, isNotNull);
+    expect(latin1.decode(tagged!), contains('covr'));
+    expect(latin1.decode(tagged), contains('T'));
+    expect(latin1.decode(tagged), contains('FAKEMEDIA'));
   });
 
   test('creates udta/meta/ilst when missing', () {

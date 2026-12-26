@@ -375,6 +375,9 @@ class DownloadStore extends ChangeNotifier {
         );
       }
       final completedAudioFile = audioFile!;
+      final resolvedArtist = artwork?.artist?.trim().isNotEmpty == true
+          ? artwork!.artist!.trim()
+          : track.artist;
       if (completedAudioFile.path.toLowerCase().endsWith('.m4a')) {
         try {
           final sourceBytes = await completedAudioFile.readAsBytes();
@@ -382,7 +385,7 @@ class DownloadStore extends ChangeNotifier {
             sourceBytes,
             artwork: artwork?.bytes,
             title: track.title,
-            artist: track.artist,
+            artist: resolvedArtist,
           );
           if (taggedBytes != null) {
             await completedAudioFile.writeAsBytes(taggedBytes, flush: true);
@@ -407,7 +410,7 @@ class DownloadStore extends ChangeNotifier {
           {
             'sourcePath': completedAudioFile.path,
             'title': track.title,
-            'artist': track.artist,
+            'artist': resolvedArtist,
             'videoId': videoId,
             'mimeType': mimeType,
           },
@@ -416,7 +419,7 @@ class DownloadStore extends ChangeNotifier {
 
       _entries[videoId] = _DownloadEntry(
         title: track.title,
-        artist: track.artist,
+        artist: resolvedArtist,
         durationMs: track.durationMs,
         path: audioFile.path,
         artworkPath: artworkPath,
@@ -581,32 +584,141 @@ class DownloadStore extends ChangeNotifier {
     return _directory = directory;
   }
 
-  Future<({Uint8List bytes, String extension})?> _downloadArtwork(
+  Future<({Uint8List bytes, String extension, String? artist})?> _downloadArtwork(
     Track track,
   ) async {
-    final candidates = <String>[];
+    final candidates = <({String url, String? artist})>[];
+    final cleanedTitle = track.title
+        .replaceAll(RegExp(r'\\s*[-|]\\s*(official|lyrics?|audio|music video).*
+  Future<String?> _saveArtwork(
+    String videoId,
+    Uint8List bytes,
+    String extension,
+  ) async {
+    try {
+      final directory = await _downloadsDirectory();
+      final file = File('${directory.path}/art_$videoId.$extension');
+      await file.writeAsBytes(bytes, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _persist() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(
+        _prefsKey,
+        jsonEncode({
+          for (final entry in _entries.entries) entry.key: entry.value.toJson(),
+        }),
+      );
+    } catch (_) {
+      // Persistence is best-effort; the in-memory index still works.
+    }
+  }
+
+  void disposeStore() {
+    _http.close(force: true);
+    dispose();
+  }
+}
+, caseSensitive: false), '')
+        .replaceAll(RegExp(r'\\s*\\((official|lyrics?|audio|music video).*?\\)', caseSensitive: false), '')
+        .trim();
+    String normalize(String value) =>
+        value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+    // Resolve actual song metadata/artwork first. YouTube thumbnails are often
+    // channel/video artwork and can be unrelated to the recording's cover.
+    try {
+      final lookup = Uri.https('itunes.apple.com', '/search', {
+        'term': cleanedTitle,
+        'entity': 'song',
+        'limit': '20',
+      });
+      final request = await _http.getUrl(lookup);
+      final response = await request.close();
+      if (response.statusCode == HttpStatus.ok) {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response) {
+          builder.add(chunk);
+          if (builder.length > 1024 * 1024) break;
+        }
+        final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
+        if (decoded is Map<String, dynamic> && decoded['results'] is List) {
+          final wanted = normalize(cleanedTitle);
+          final results = (decoded['results'] as List)
+              .whereType<Map<String, dynamic>>()
+              .toList();
+          final match = results.cast<Map<String, dynamic>?>().firstWhere(
+                (item) => normalize(item?['trackName']?.toString() ?? '') == wanted,
+                orElse: () => null,
+              );
+          if (match != null) {
+            final image = match['artworkUrl100']?.toString();
+            if (image != null && image.isNotEmpty) {
+              candidates.add((
+                url: image.replaceFirst(RegExp(r'\\d+x\\d+bb'), '600x600bb'),
+                artist: match['artistName']?.toString(),
+              ));
+            }
+          }
+        }
+      } else {
+        await response.drain<void>();
+      }
+    } catch (error) {
+      debugPrint('Pulse artwork lookup failed for "${track.title}": $error');
+    }
+
     final uri = track.artworkUri;
-    if (uri != null && (uri.startsWith('http://') || uri.startsWith('https://'))) candidates.add(uri);
+    if (uri != null &&
+        (uri.startsWith('http://') || uri.startsWith('https://')) &&
+        !candidates.any((item) => item.url == uri)) {
+      candidates.add((url: uri, artist: null));
+    }
     final videoId = track.videoId;
     if (videoId != null && videoId.isNotEmpty) {
       for (final quality in ['maxresdefault', 'hqdefault', 'mqdefault']) {
         final fallback = 'https://i.ytimg.com/vi/$videoId/$quality.jpg';
-        if (!candidates.contains(fallback)) candidates.add(fallback);
+        if (!candidates.any((item) => item.url == fallback)) {
+          candidates.add((url: fallback, artist: null));
+        }
       }
     }
     for (final candidate in candidates) {
       try {
-        final request = await _http.getUrl(Uri.parse(candidate));
+        final request = await _http.getUrl(Uri.parse(candidate.url));
         final response = await request.close();
-        if (response.statusCode != HttpStatus.ok) { await response.drain<void>(); continue; }
+        if (response.statusCode != HttpStatus.ok) {
+          await response.drain<void>();
+          continue;
+        }
         final builder = BytesBuilder(copy: false);
-        await for (final chunk in response) { builder.add(chunk); if (builder.length > 8 * 1024 * 1024) break; }
+        await for (final chunk in response) {
+          builder.add(chunk);
+          if (builder.length > 8 * 1024 * 1024) break;
+        }
         final bytes = builder.takeBytes();
-        final png = bytes.length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
-        final jpeg = bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
-        final webp = bytes.length > 12 && String.fromCharCodes(bytes.sublist(0,4)) == 'RIFF' && String.fromCharCodes(bytes.sublist(8,12)) == 'WEBP';
-        if (png || jpeg || webp) return (bytes: bytes, extension: png ? 'png' : webp ? 'webp' : 'jpg');
-      } catch (_) { /* Try the next thumbnail source. */ }
+        final png = bytes.length > 8 && bytes[0] == 0x89 &&
+            bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+        final jpeg = bytes.length > 3 && bytes[0] == 0xFF &&
+            bytes[1] == 0xD8 && bytes[2] == 0xFF;
+        final webp = bytes.length > 12 &&
+            String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' &&
+            String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP';
+        if (png || jpeg || webp) {
+          return (
+            bytes: bytes,
+            extension: png ? 'png' : webp ? 'webp' : 'jpg',
+            artist: candidate.artist,
+          );
+        }
+      } catch (_) {
+        // Try the next artwork source.
+      }
     }
     return null;
   }
