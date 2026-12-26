@@ -79,31 +79,50 @@ class PulseAudioHandler extends BaseAudioHandler
     if (_diagnostics.length > 40) _diagnostics.removeAt(0);
   }
 
-  /// Publishes a notification-ready MediaItem. Prefer artwork resolved from
-  /// the actual audio file (including embedded M4A cover art) over a
-  /// MediaStore album-art URI, which may be missing or point to no image.
+  int _metadataPublishGeneration = 0;
+
+  /// Publishes metadata using the same exact-track artwork policy as the
+  /// library list. A generation token prevents a slow artwork lookup for a
+  /// previous track from overwriting the currently selected track's metadata.
   Future<void> publishTrackMetadata(Track track, {Duration? duration}) async {
+    final generation = ++_metadataPublishGeneration;
     final fallback = track.toMediaItem().copyWith(duration: duration);
     try {
       final artwork = await MediaCatalog().loadArtwork(
         track.artworkUri,
         mediaUri: track.path,
+        preferExactArtwork: true,
       );
+      if (generation != _metadataPublishGeneration) return;
       if (artwork != null && artwork.isNotEmpty) {
-        final directory = Directory('${Directory.systemTemp.path}/pulse_notification_artwork');
+        final directory = Directory(
+          '${Directory.systemTemp.path}/pulse_notification_artwork',
+        );
         await directory.create(recursive: true);
-        final isPng = artwork.length > 8 && artwork[0] == 0x89 &&
-            artwork[1] == 0x50 && artwork[2] == 0x4E && artwork[3] == 0x47;
+        if (generation != _metadataPublishGeneration) return;
+        final isPng = artwork.length > 8 &&
+            artwork[0] == 0x89 &&
+            artwork[1] == 0x50 &&
+            artwork[2] == 0x4E &&
+            artwork[3] == 0x47;
         final safeId = track.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
-        final file = File('${directory.path}/$safeId.${isPng ? 'png' : 'jpg'}');
+        final file = File(
+          '${directory.path}/$safeId.${isPng ? 'png' : 'jpg'}',
+        );
         await file.writeAsBytes(artwork, flush: true);
+        if (generation != _metadataPublishGeneration) return;
         mediaItem.add(fallback.copyWith(artUri: Uri.file(file.path)));
         return;
       }
     } catch (error) {
-      _logDiagnostic('notification artwork resolution failed for ${track.id}: $error');
+      if (generation != _metadataPublishGeneration) return;
+      _logDiagnostic(
+        'notification artwork resolution failed for ${track.id}: $error',
+      );
     }
-    mediaItem.add(fallback);
+    if (generation == _metadataPublishGeneration) {
+      mediaItem.add(fallback);
+    }
   }
   AudioPlayer get player => _player;
   List<Track> get queuedTracks => _tracks;
