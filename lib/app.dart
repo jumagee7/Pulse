@@ -958,8 +958,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
                 builder: (context, snapshot) {
                   final devices = snapshot.data ?? const <GoogleCastDevice>[];
                   if (devices.isEmpty) {
-                    return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 28),
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
                       child: Column(
                         children: [
                           Icon(Icons.wifi_tethering_rounded, color: pulseMuted, size: 30),
