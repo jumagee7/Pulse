@@ -287,11 +287,39 @@ class PulseAudioHandler extends BaseAudioHandler
   }
 
   Future<void> toggle() async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.togglePlayback(this);
+      return;
+    }
     if (_player.playing) {
       await pause();
     } else {
       await play();
     }
+  }
+
+  /// Mirrors the receiver's state into Android media controls. The phone's
+  /// local decoder remains paused during Cast, so local player events cannot
+  /// be used to decide whether the remote session is playing.
+  void publishCastPlaybackState({
+    required bool playing,
+    required Duration position,
+    int? queueIndex,
+  }) {
+    final previous = playbackState.value;
+    playbackState.add(previous.copyWith(
+      controls: [
+        MediaControl.skipToPrevious,
+        playing ? MediaControl.pause : MediaControl.play,
+        MediaControl.skipToNext,
+      ],
+      androidCompactActionIndices: const [0, 1, 2],
+      processingState: AudioProcessingState.ready,
+      playing: playing,
+      updatePosition: position,
+      bufferedPosition: position,
+      queueIndex: queueIndex ?? previous.queueIndex,
+    ));
   }
 
   @override
