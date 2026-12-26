@@ -213,10 +213,11 @@ class DownloadStore extends ChangeNotifier {
       _totalBytes[videoId] = totalBytes;
       _receivedBytes[videoId] = offset;
       if (totalBytes != null && offset >= totalBytes) {
-        // A complete-sized .part file can be finalized without downloading it
-        // again; it will still be checked below before it enters the index.
+        // The first request was only needed to learn the stream length.
+        await response.stream.drain<void>();
       } else {
         if (offset > 0) {
+          await response.stream.drain<void>();
           response = await youtube.openAudioStream(videoId, offset, null);
           if (response.offset != offset) {
             await response.stream.drain<void>();
