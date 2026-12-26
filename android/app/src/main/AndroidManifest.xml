@@ -26,6 +26,22 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher">
+        <!-- Android 16+ Bluetooth AVRCP browsing validation for legacy
+             MediaBrowserService apps (Pulse uses audio_service, not Media3). -->
+        <activity
+            android:name=".BluetoothValidationActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <data android:scheme="content" />
+                <data android:host="media" />
+                <data android:pathPrefix="/internal/audio/media/" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -66,6 +82,8 @@
             android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback"
             android:stopWithTask="false"
+            android:label="Pulse"
+            android:icon="@mipmap/ic_launcher"
             android:exported="true"
             tools:ignore="Instantiatable">
             <intent-filter>
