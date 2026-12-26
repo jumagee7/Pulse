@@ -17,9 +17,11 @@ class PulseCastService {
   HttpServer? _server;
   HttpClient? _http;
   String? _host;
-  Track? _activeTrack;
-  String _activeMime = 'audio/mpeg';
+  final Map<String, Track> _tracksById = {};
+  final Map<String, String> _preparedFiles = {};
   PulseAudioHandler? _handler;
+
+  bool get isConnected => GoogleCastSessionManager.instance.connectionState == GoogleCastConnectState.connected;
 
   Future<void> initialize() async {
     if (!Platform.isAndroid) return;
@@ -32,9 +34,21 @@ class PulseCastService {
     GoogleCastDiscoveryManager.instance.startDiscovery();
   }
 
-  Future<void> castTrack(Track track, PulseAudioHandler handler) async {
+  Future<void> castTrack(Track track, PulseAudioHandler handler) =>
+      castQueue([track], 0, handler);
+
+  Future<void> castQueue(
+    List<Track> tracks,
+    int initialIndex,
+    PulseAudioHandler handler,
+  ) async {
+    if (tracks.isEmpty || initialIndex < 0 || initialIndex >= tracks.length) {
+      throw ArgumentError('A valid casting queue is required.');
+    }
     _handler = handler;
-    _activeTrack = track;
+    _tracksById
+      ..clear()
+      ..addEntries(tracks.map((track) => MapEntry(track.id, track)));
     await _ensureServer();
     final host = _host;
     final server = _server;
@@ -42,44 +56,101 @@ class PulseCastService {
       throw StateError('Pulse could not start its local casting bridge.');
     }
 
-    final ext = (track.downloadPath ?? track.path).toLowerCase();
-    final mime = track.videoId != null && !track.isDownloaded
-        ? 'audio/mp4'
-        : ext.endsWith('.m4a') || ext.endsWith('.mp4')
-            ? 'audio/mp4'
-            : ext.endsWith('.flac')
-                ? 'audio/flac'
-                : ext.endsWith('.ogg') || ext.endsWith('.opus')
-                    ? 'audio/ogg'
-                    : ext.endsWith('.wav')
-                        ? 'audio/wav'
-                        : 'audio/mpeg';
-    _activeMime = mime;
-    final artwork = Uri.tryParse(track.artworkUri ?? '');
-    final images = artwork != null &&
-            (artwork.scheme == 'https' || artwork.scheme == 'http')
-        ? [GoogleCastImage(url: artwork, height: 512, width: 512)]
-        : <GoogleCastImage>[];
-
-    await GoogleCastRemoteMediaClient.instance.loadMedia(
-      GoogleCastMediaInformation(
-        contentId: track.id,
-        contentUrl: Uri.parse('http://$host:${server.port}/pulse-audio'),
-        streamType: CastMediaStreamType.buffered,
-        contentType: mime,
-        duration: track.durationMs > 0
-            ? Duration(milliseconds: track.durationMs)
-            : null,
-        metadata: GoogleCastMusicMediaMetadata(
-          title: track.title,
-          artist: track.artist,
-          images: images,
+    final items = tracks.map((track) {
+      final ext = (track.downloadPath ?? track.path).toLowerCase();
+      final mime = track.videoId != null && !track.isDownloaded
+          ? 'audio/mp4'
+          : ext.endsWith('.m4a') || ext.endsWith('.mp4')
+              ? 'audio/mp4'
+              : ext.endsWith('.flac')
+                  ? 'audio/flac'
+                  : ext.endsWith('.ogg') || ext.endsWith('.opus')
+                      ? 'audio/ogg'
+                      : ext.endsWith('.wav')
+                          ? 'audio/wav'
+                          : 'audio/mpeg';
+      final artwork = Uri.tryParse(track.artworkUri ?? '');
+      final images = artwork != null &&
+              (artwork.scheme == 'https' || artwork.scheme == 'http')
+          ? [GoogleCastImage(url: artwork, height: 512, width: 512)]
+          : <GoogleCastImage>[];
+      final mediaUrl = Uri(
+        scheme: 'http',
+        host: host,
+        port: server.port,
+        path: '/pulse-audio',
+        queryParameters: {'id': track.id},
+      );
+      return GoogleCastQueueItem(
+        mediaInformation: GoogleCastMediaInformation(
+          contentId: track.id,
+          contentUrl: mediaUrl,
+          streamType: CastMediaStreamType.buffered,
+          contentType: mime,
+          duration: track.durationMs > 0
+              ? Duration(milliseconds: track.durationMs)
+              : null,
+          metadata: GoogleCastMusicMediaMetadata(
+            title: track.title,
+            artist: track.artist,
+            images: images,
+          ),
         ),
+      );
+    }).toList();
+
+    await GoogleCastRemoteMediaClient.instance.queueLoadItems(
+      items,
+      options: GoogleCastQueueLoadOptions(
+        startIndex: initialIndex,
+        playPosition: handler.player.position,
       ),
-      autoPlay: true,
-      playPosition: handler.player.position,
     );
     await handler.pause();
+  }
+
+  Future<void> togglePlayback(PulseAudioHandler handler) async {
+    if (!isConnected) {
+      await handler.toggle();
+      return;
+    }
+    final state = GoogleCastRemoteMediaClient.instance.mediaStatus?.playerState;
+    if (state == CastMediaPlayerState.playing) {
+      await GoogleCastRemoteMediaClient.instance.pause();
+    } else {
+      await GoogleCastRemoteMediaClient.instance.play();
+    }
+  }
+
+  Future<void> seek(Duration position, PulseAudioHandler handler) async {
+    if (!isConnected) {
+      await handler.seek(position);
+      return;
+    }
+    await GoogleCastRemoteMediaClient.instance.seek(
+      GoogleCastMediaSeekOption(position: position),
+    );
+  }
+
+  Future<void> skipNext(PulseAudioHandler handler) async {
+    if (isConnected) {
+      await GoogleCastRemoteMediaClient.instance.queueNextItem();
+    } else {
+      await handler.skipToNext();
+    }
+  }
+
+  Future<void> skipPrevious(PulseAudioHandler handler) async {
+    if (!isConnected) {
+      await handler.skipToPrevious();
+      return;
+    }
+    if (GoogleCastRemoteMediaClient.instance.playerPosition >
+        const Duration(seconds: 3)) {
+      await seek(Duration.zero, handler);
+    } else {
+      await GoogleCastRemoteMediaClient.instance.queuePrevItem();
+    }
   }
 
   Future<void> _ensureServer() async {
@@ -104,7 +175,8 @@ class PulseCastService {
   Future<void> _serveRequest(HttpRequest request) async {
     final response = request.response;
     try {
-      final track = _activeTrack;
+      final trackId = request.uri.queryParameters['id'];
+      final track = trackId == null ? null : _tracksById[trackId];
       final handler = _handler;
       if (request.uri.path != '/pulse-audio' || track == null || handler == null) {
         response.statusCode = HttpStatus.notFound;
@@ -135,8 +207,8 @@ class PulseCastService {
       final rawPath = track.downloadPath ?? track.path;
       final fileUri = Uri.tryParse(rawPath);
       final resolvedPath = fileUri?.scheme == 'content'
-          ? await const MethodChannel('com.pulse/media').invokeMethod<String>(
-              'copyForCast', {'uri': rawPath})
+          ? (_preparedFiles[rawPath] ??= await const MethodChannel('com.pulse/media').invokeMethod<String>(
+              'copyForCast', {'uri': rawPath}) ?? '')
           : fileUri?.scheme == 'file'
               ? fileUri!.toFilePath()
               : rawPath;
@@ -177,7 +249,17 @@ class PulseCastService {
       }
       response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       response.headers.contentLength = end - start + 1;
-      response.headers.contentType = ContentType.parse(_activeMime);
+      final ext = rawPath.toLowerCase();
+      final localMime = ext.endsWith('.m4a') || ext.endsWith('.mp4')
+          ? 'audio/mp4'
+          : ext.endsWith('.flac')
+              ? 'audio/flac'
+              : ext.endsWith('.ogg') || ext.endsWith('.opus')
+                  ? 'audio/ogg'
+                  : ext.endsWith('.wav')
+                      ? 'audio/wav'
+                      : 'audio/mpeg';
+      response.headers.contentType = ContentType.parse(localMime);
       await response.addStream(file.openRead(start, end + 1));
       await response.close();
     } catch (_) {
@@ -195,7 +277,7 @@ class PulseCastService {
 
   Future<void> disconnect() async {
     await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-    _activeTrack = null;
+    _tracksById.clear();
   }
 
   Future<void> dispose() async {
@@ -204,5 +286,7 @@ class PulseCastService {
     _http?.close(force: true);
     _http = null;
     _host = null;
+    _tracksById.clear();
+    _preparedFiles.clear();
   }
 }
