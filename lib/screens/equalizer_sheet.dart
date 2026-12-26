@@ -88,6 +88,7 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
         _parameters = parameters;
         _gains.addAll(gains);
         _enabled = enabled;
+        _selectedPreset = savedSettings.preset;
         _loading = false;
         _error = null;
       });
@@ -143,7 +144,7 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
           _selectedPreset = null;
           _error = null;
         });
-        await _persistSettings(gains: _currentGains());
+        await _persistSettings(gains: _currentGains(), clearPreset: true);
       }
     } on PlatformException catch (error) {
       if (mounted) {
@@ -201,6 +202,7 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
       _error = null;
     });
     await _persistSettings(
+      preset: preset.name,
       gains: {
         for (final band in parameters.bands)
           _bandKey(band.centerFrequency): appliedGains[band.index]!,
@@ -219,10 +221,17 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
 
   Future<void> _persistSettings({
     bool? enabled,
+    String? preset,
+    bool clearPreset = false,
     Map<String, double>? gains,
   }) async {
     try {
-      await widget.store.saveEqualizerSettings(enabled: enabled, gains: gains);
+      await widget.store.saveEqualizerSettings(
+        enabled: enabled,
+        preset: preset,
+        clearPreset: clearPreset,
+        gains: gains,
+      );
     } on PlatformException catch (error) {
       if (mounted) {
         setState(() {
