@@ -1296,6 +1296,13 @@ class _PulseAppShellState extends State<_PulseAppShell>
     if (_diagnosticsEvents.length > 60) _diagnosticsEvents.removeAt(0);
   }
 
+  Future<void> _clearDiagnostics() async {
+    _diagnosticsEvents.clear();
+    DownloadStore.clearDiagnostics();
+    widget.handler.clearDiagnostics();
+    widget.handler.youtube.clearDiagnostics();
+  }
+
   Future<String> _buildDiagnostics() async {
     final buffer = StringBuffer()
       ..writeln('Pulse diagnostics')
@@ -1675,6 +1682,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
           songDisplayStyle: _songDisplayStyle,
           onSongDisplayChanged: _setSongDisplayStyle,
           diagnosticsBuilder: _buildDiagnostics,
+          onClearDiagnostics: _clearDiagnostics,
         ),
       ),
     );
@@ -1780,6 +1788,7 @@ class _SettingsScreen extends StatefulWidget {
     required this.songDisplayStyle,
     required this.onSongDisplayChanged,
     required this.diagnosticsBuilder,
+    required this.onClearDiagnostics,
   });
 
   final PulseAudioHandler handler;
@@ -1790,6 +1799,7 @@ class _SettingsScreen extends StatefulWidget {
   final SongDisplayStyle songDisplayStyle;
   final ValueChanged<SongDisplayStyle> onSongDisplayChanged;
   final Future<String> Function() diagnosticsBuilder;
+  final Future<void> Function() onClearDiagnostics;
 
   @override
   State<_SettingsScreen> createState() => _SettingsScreenState();
@@ -2113,6 +2123,7 @@ class _SettingsScreenState extends State<_SettingsScreen>
         heightFactor: 0.85,
         child: _DiagnosticsSheet(
           builder: widget.diagnosticsBuilder,
+          onClearLogs: widget.onClearDiagnostics,
           onShowMessage: widget.onShowMessage,
         ),
       ),
@@ -2543,9 +2554,14 @@ class _SongLayoutSheetState extends State<_SongLayoutSheet> {
 }
 
 class _DiagnosticsSheet extends StatefulWidget {
-  const _DiagnosticsSheet({required this.builder, required this.onShowMessage});
+  const _DiagnosticsSheet({
+    required this.builder,
+    required this.onClearLogs,
+    required this.onShowMessage,
+  });
 
   final Future<String> Function() builder;
+  final Future<void> Function() onClearLogs;
   final ValueChanged<String> onShowMessage;
 
   @override
@@ -2576,6 +2592,36 @@ class _DiagnosticsSheetState extends State<_DiagnosticsSheet> {
     if (report == null) return;
     await Clipboard.setData(ClipboardData(text: report));
     widget.onShowMessage('Diagnostics copied to clipboard.');
+  }
+
+  Future<void> _clearLogs() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Clear all diagnostics?'),
+        content: const Text(
+          'This clears the events, download, player, and YouTube logs currently stored in memory. It does not delete music or downloads.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Clear all logs'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.onClearLogs();
+      await _load();
+      widget.onShowMessage('All diagnostics logs cleared.');
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
   }
 
   @override
@@ -2628,13 +2674,22 @@ class _DiagnosticsSheetState extends State<_DiagnosticsSheet> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: _report == null ? null : _copy,
-              icon: const Icon(Icons.copy_rounded, size: 18),
-              label: const Text('Copy all'),
-            ),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _report == null ? null : _copy,
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  label: const Text('Copy all'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: _report == null ? null : _clearLogs,
+                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                label: const Text('Clear logs'),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
