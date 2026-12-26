@@ -589,54 +589,22 @@ class DownloadStore extends ChangeNotifier {
   ) async {
     final candidates = <({String url, String? artist})>[];
     final cleanedTitle = track.title
-        .replaceAll(RegExp(r'\\s*[-|]\\s*(official|lyrics?|audio|music video).*
-  Future<String?> _saveArtwork(
-    String videoId,
-    Uint8List bytes,
-    String extension,
-  ) async {
-    try {
-      final directory = await _downloadsDirectory();
-      final file = File('${directory.path}/art_$videoId.$extension');
-      await file.writeAsBytes(bytes, flush: true);
-      return file.path;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _persist() async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.setString(
-        _prefsKey,
-        jsonEncode({
-          for (final entry in _entries.entries) entry.key: entry.value.toJson(),
-        }),
-      );
-    } catch (_) {
-      // Persistence is best-effort; the in-memory index still works.
-    }
-  }
-
-  void disposeStore() {
-    _http.close(force: true);
-    dispose();
-  }
-}
-, caseSensitive: false), '')
-        .replaceAll(RegExp(r'\\s*\\((official|lyrics?|audio|music video).*?\\)', caseSensitive: false), '')
+        .replaceAll('(Official Music Video)', '')
+        .replaceAll('(Official Video)', '')
+        .replaceAll('(Lyrics)', '')
+        .replaceAll(' - Official Video', '')
+        .replaceAll(' (Audio)', '')
         .trim();
     String normalize(String value) =>
-        value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+        value.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
 
-    // Resolve actual song metadata/artwork first. YouTube thumbnails are often
-    // channel/video artwork and can be unrelated to the recording's cover.
+    // Search a track catalogue first: YouTube thumbnails often identify the
+    // video/channel, not the recording's individual cover artwork.
     try {
       final lookup = Uri.https('itunes.apple.com', '/search', {
         'term': cleanedTitle,
         'entity': 'song',
-        'limit': '20',
+        'limit': '25',
       });
       final request = await _http.getUrl(lookup);
       final response = await request.close();
@@ -649,28 +617,26 @@ class DownloadStore extends ChangeNotifier {
         final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
         if (decoded is Map<String, dynamic> && decoded['results'] is List) {
           final wanted = normalize(cleanedTitle);
-          final results = (decoded['results'] as List)
-              .whereType<Map<String, dynamic>>()
-              .toList();
-          final match = results.cast<Map<String, dynamic>?>().firstWhere(
-                (item) => normalize(item?['trackName']?.toString() ?? '') == wanted,
-                orElse: () => null,
-              );
-          if (match != null) {
-            final image = match['artworkUrl100']?.toString();
-            if (image != null && image.isNotEmpty) {
-              candidates.add((
-                url: image.replaceFirst(RegExp(r'\\d+x\\d+bb'), '600x600bb'),
-                artist: match['artistName']?.toString(),
-              ));
+          Map<String, dynamic>? match;
+          for (final item in (decoded['results'] as List).whereType<Map<String, dynamic>>()) {
+            if (normalize(item['trackName']?.toString() ?? '') == wanted) {
+              match = item;
+              break;
             }
+          }
+          final image = match?['artworkUrl100']?.toString();
+          if (image != null && image.isNotEmpty) {
+            candidates.add((
+              url: image.replaceFirst('100x100bb', '600x600bb'),
+              artist: match?['artistName']?.toString(),
+            ));
           }
         }
       } else {
         await response.drain<void>();
       }
     } catch (error) {
-      debugPrint('Pulse artwork lookup failed for "${track.title}": $error');
+      debugPrint('Pulse artwork catalogue lookup failed for ${track.title}: $error');
     }
 
     final uri = track.artworkUri;
@@ -722,7 +688,6 @@ class DownloadStore extends ChangeNotifier {
     }
     return null;
   }
-
   Future<String?> _saveArtwork(
     String videoId,
     Uint8List bytes,
