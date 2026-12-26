@@ -1,10 +1,12 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 
 import '../models/track.dart';
 import '../services/download_store.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_handler.dart';
+import '../services/cast_service.dart';
 import 'lyrics_sheet.dart';
 import '../widgets/pulse_widgets.dart';
 
@@ -1131,44 +1133,44 @@ class NowPlayingScreen extends StatelessWidget {
                         SizedBox(height: compact ? 1 : 5),
                         StreamBuilder<Duration>(
                           stream: handler.player.positionStream,
-                          builder: (context, positionSnapshot) {
-                            final position =
-                                positionSnapshot.data ?? Duration.zero;
-                            return Column(
-                              children: [
-                                PulseSeekBar(
-                                  duration: duration,
-                                  position: position,
-                                  onSeek: onSeek,
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 3,
+                          builder: (context, positionSnapshot) =>
+                              StreamBuilder(
+                            stream: GoogleCastRemoteMediaClient.instance.mediaStatusStream,
+                            builder: (context, castSnapshot) {
+                              final casting = PulseCastService.instance.isConnected;
+                              final position = casting
+                                  ? GoogleCastRemoteMediaClient.instance.playerPosition
+                                  : positionSnapshot.data ?? Duration.zero;
+                              final shownDuration = casting
+                                  ? castSnapshot.data?.mediaInformation?.duration ?? duration
+                                  : duration;
+                              return Column(
+                                children: [
+                                  PulseSeekBar(
+                                    duration: shownDuration,
+                                    position: position,
+                                    onSeek: onSeek,
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        _formatDuration(position),
-                                        style: const TextStyle(
-                                          color: pulseMuted,
-                                          fontSize: 11,
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          _formatDuration(position),
+                                          style: const TextStyle(color: pulseMuted, fontSize: 11),
                                         ),
-                                      ),
-                                      Text(
-                                        _formatDuration(duration),
-                                        style: const TextStyle(
-                                          color: pulseMuted,
-                                          fontSize: 11,
+                                        Text(
+                                          _formatDuration(shownDuration),
+                                          style: const TextStyle(color: pulseMuted, fontSize: 11),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              ],
-                            );
-                          },
+                                ],
+                              );
+                            },
+                          ),
                         ),
                         SizedBox(height: compact ? 3 : 8),
                         Container(
@@ -1225,11 +1227,17 @@ class NowPlayingScreen extends StatelessWidget {
                                       alpha: 0.42,
                                     ),
                                   ),
-                                  child: Icon(
-                                    playing
-                                        ? Icons.pause_rounded
-                                        : Icons.play_arrow_rounded,
-                                    size: 34,
+                                  child: StreamBuilder(
+                                    stream: GoogleCastRemoteMediaClient.instance.mediaStatusStream,
+                                    builder: (context, castSnapshot) {
+                                      final castPlaying = PulseCastService.instance.isConnected
+                                          ? castSnapshot.data?.playerState == CastMediaPlayerState.playing
+                                          : playing;
+                                      return Icon(
+                                        castPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                        size: 34,
+                                      );
+                                    },
                                   ),
                                 ),
                               ),
