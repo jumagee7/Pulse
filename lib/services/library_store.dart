@@ -277,7 +277,7 @@ class EqualizerSettings {
 }
 
 class ThemePreferences {
-  static const colorCount = 16;
+  static const colorCount = 20;
 
   const ThemePreferences({this.accentIndex = 0, this.blackBackground = false});
 

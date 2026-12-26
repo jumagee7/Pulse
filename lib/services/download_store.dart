@@ -8,7 +8,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/track.dart';
-import 'mp4_tagger.dart';
 import 'youtube_service.dart';
 
 /// A persisted record of one downloaded track.
@@ -52,6 +51,21 @@ class _DownloadEntry {
   );
 }
 
+/// A live download exposed to the Discover progress UI.
+class DownloadTask {
+  const DownloadTask({
+    required this.track,
+    required this.progress,
+    required this.receivedBytes,
+    required this.totalBytes,
+  });
+
+  final Track track;
+  final double progress;
+  final int receivedBytes;
+  final int? totalBytes;
+}
+
 /// Downloads YouTube tracks to app-private storage so they play offline.
 ///
 /// Audio is saved under `downloads/` in the app documents directory, artwork
@@ -68,15 +82,33 @@ class DownloadStore extends ChangeNotifier {
   final Map<String, _DownloadEntry> _entries = {};
   final Set<String> _downloading = {};
   final Map<String, double> _progress = {};
+  final Map<String, Track> _activeTracks = {};
+
+  List<DownloadTask> get activeDownloads => [
+    for (final entry in _activeTracks.entries)
+      DownloadTask(
+        track: entry.value,
+        progress: _progress[entry.key] ?? 0,
+        receivedBytes: _receivedBytes[entry.key] ?? 0,
+        totalBytes: _totalBytes[entry.key],
+      ),
+  ];
+  final Map<String, int> _receivedBytes = {};
+  final Map<String, int?> _totalBytes = {};
   Directory? _directory;
   bool _loaded = false;
+  Future<void>? _loadingFuture;
 
   bool get isLoaded => _loaded;
 
   /// Loads the persisted index. Safe to call multiple times; failures (e.g.
   /// missing plugin in tests) leave the store empty but functional.
-  Future<void> load() async {
-    if (_loaded) return;
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    return _loadingFuture ??= _load();
+  }
+
+  Future<void> _load() async {
     _loaded = true;
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -148,8 +180,9 @@ class DownloadStore extends ChangeNotifier {
     ];
   }
 
-  /// Downloads [track]'s audio plus artwork, embeds metadata into MP4 files,
-  /// and records the result. Throws on failure; partial files are removed.
+  /// Downloads [track] directly to disk. Interrupted transfers retain their
+  /// partial file and resume from its byte offset on the next attempt.
+  /// Audio is never loaded wholly into memory.
   Future<void> download(
     Track track, {
     void Function(double)? onProgress,
@@ -158,57 +191,155 @@ class DownloadStore extends ChangeNotifier {
     if (videoId == null) {
       throw ArgumentError('Only YouTube tracks can be downloaded.');
     }
-    if (_entries.containsKey(videoId) || _downloading.contains(videoId)) {
-      return;
-    }
     await load();
+    if (_entries.containsKey(videoId) || _downloading.contains(videoId)) return;
+
     _downloading.add(videoId);
+    _activeTracks[videoId] = track;
     _progress[videoId] = 0;
+    _receivedBytes[videoId] = 0;
     notifyListeners();
 
-    final directory = await _downloadsDirectory();
-    final response = await youtube.openAudioStream(videoId, null, null);
-    final isMp4 = response.contentType.contains('mp4');
-    final extension = isMp4 ? 'm4a' : 'webm';
-    final audioFile = File('${directory.path}/$videoId.$extension');
-    final partialFile = File('${audioFile.path}.part');
-    final artwork = await _downloadArtwork(track);
-    final artworkPath = artwork == null
-        ? null
-        : await _saveArtwork(videoId, artwork.bytes, artwork.extension);
-
-    var received = 0;
-    final rawLength = response.contentLength;
-    final total = rawLength != null && rawLength > 0 ? rawLength : null;
-    IOSink? sink;
+    String? artworkPath;
+    File? partialFile;
+    File? audioFile;
     try {
-      sink = partialFile.openWrite();
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total != null) {
-          final progress = (received / total).clamp(0.0, 1.0);
-          _progress[videoId] = progress;
-          onProgress?.call(progress);
-          if (received % (256 * 1024) < chunk.length) notifyListeners();
+      final directory = await _downloadsDirectory();
+      final m4aPartial = File('${directory.path}/$videoId.m4a.part');
+      final webmPartial = File('${directory.path}/$videoId.webm.part');
+      final hasM4aPartial = await m4aPartial.exists();
+      final hasWebmPartial = !hasM4aPartial && await webmPartial.exists();
+      var extension = hasM4aPartial
+          ? 'm4a'
+          : hasWebmPartial
+          ? 'webm'
+          : '';
+      partialFile = hasM4aPartial
+          ? m4aPartial
+          : hasWebmPartial
+          ? webmPartial
+          : null;
+
+      var offset = partialFile == null ? 0 : await partialFile.length();
+      _receivedBytes[videoId] = offset;
+      var response = await youtube.openAudioStream(
+        videoId,
+        offset > 0 ? offset : null,
+        null,
+      );
+      if (offset > 0 && response.offset != offset) {
+        // The origin ignored Range. Restart cleanly instead of appending a
+        // complete response to the existing partial file.
+        await response.stream.drain<void>();
+        await partialFile!.delete();
+        partialFile = null;
+        offset = 0;
+        _receivedBytes[videoId] = 0;
+        response = await youtube.openAudioStream(videoId, null, null);
+      }
+
+      final isMp4 = response.contentType.toLowerCase().contains('mp4');
+      final resolvedExtension = isMp4 ? 'm4a' : 'webm';
+      if (extension.isNotEmpty && extension != resolvedExtension && offset > 0) {
+        await response.stream.drain<void>();
+        await partialFile!.delete();
+        partialFile = null;
+        offset = 0;
+        _receivedBytes[videoId] = 0;
+        response = await youtube.openAudioStream(videoId, null, null);
+      }
+      extension = resolvedExtension;
+      audioFile = File('${directory.path}/$videoId.$extension');
+      partialFile ??= File('${audioFile.path}.part');
+
+      var totalBytes = response.sourceLength;
+      if (offset == 0) totalBytes ??= response.contentLength;
+      _totalBytes[videoId] = totalBytes;
+      var attempt = 0;
+      while (true) {
+        IOSink? sink;
+        try {
+          sink = partialFile.openWrite(
+            mode: offset > 0 ? FileMode.append : FileMode.write,
+          );
+          var bytesSinceNotify = 0;
+          await for (final chunk in response.stream) {
+            sink.add(chunk);
+            offset += chunk.length;
+            bytesSinceNotify += chunk.length;
+            _receivedBytes[videoId] = offset;
+            final total = _totalBytes[videoId];
+            _progress[videoId] = total != null && total > 0
+                ? (offset / total).clamp(0.0, 1.0)
+                : 0;
+            onProgress?.call(_progress[videoId]!);
+            if (bytesSinceNotify >= 256 * 1024) {
+              bytesSinceNotify = 0;
+              notifyListeners();
+            }
+          }
+          await sink.flush();
+          await sink.close();
+          sink = null;
+
+          final expected = _totalBytes[videoId];
+          if (expected != null && offset != expected) {
+            throw HttpException(
+              'Incomplete audio response: received $offset of $expected bytes.',
+            );
+          }
+          notifyListeners();
+          break;
+        } catch (_) {
+          await sink?.close();
+          attempt++;
+          if (attempt >= 3) rethrow;
+          // Resume from the durable partial file after refreshing the URL.
+          final durableOffset = await partialFile.length();
+          offset = durableOffset;
+          _receivedBytes[videoId] = offset;
+          response = await youtube.openAudioStream(
+            videoId,
+            offset > 0 ? offset : null,
+            null,
+          );
+          if (offset > 0 && response.offset != offset) {
+            await response.stream.drain<void>();
+            await partialFile.delete();
+            offset = 0;
+            _receivedBytes[videoId] = 0;
+            response = await youtube.openAudioStream(videoId, null, null);
+          }
+          _totalBytes[videoId] =
+              response.sourceLength ??
+              (offset == 0 ? response.contentLength : _totalBytes[videoId]);
         }
       }
-      await sink.flush();
-      await sink.close();
-      sink = null;
 
-      var bytes = await partialFile.readAsBytes();
-      if (isMp4) {
-        final tagged = Mp4Tagger.embedMetadata(
-          bytes,
-          artwork: artwork?.bytes,
-          title: track.title,
-          artist: track.artist,
+      final actualLength = await partialFile.length();
+      final expectedLength = _totalBytes[videoId];
+      if (actualLength == 0 ||
+          (expectedLength != null && actualLength != expectedLength)) {
+        throw HttpException(
+          'Downloaded audio failed length verification '
+          '(received $actualLength, expected $expectedLength).',
         );
-        if (tagged != null) bytes = tagged;
       }
-      await audioFile.writeAsBytes(bytes, flush: true);
-      await partialFile.delete();
+
+      // Publish the final path only after the audio file is fully verified.
+      if (await audioFile.exists()) await audioFile.delete();
+      await partialFile.rename(audioFile.path);
+      partialFile = null;
+
+      // Artwork is optional and deliberately happens after audio is safe.
+      final artwork = await _downloadArtwork(track);
+      if (artwork != null) {
+        artworkPath = await _saveArtwork(
+          videoId,
+          artwork.bytes,
+          artwork.extension,
+        );
+      }
 
       _entries[videoId] = _DownloadEntry(
         title: track.title,
@@ -220,18 +351,27 @@ class DownloadStore extends ChangeNotifier {
         downloadedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await _persist();
+      _progress[videoId] = 1;
+      notifyListeners();
     } catch (_) {
-      await sink?.close();
-      if (await partialFile.exists()) await partialFile.delete();
-      if (await audioFile.exists()) await audioFile.delete();
+      // Preserve partial audio for the next attempt. Never delete good bytes
+      // just because a connection dropped or optional metadata failed.
+      if (audioFile != null &&
+          await audioFile.exists() &&
+          !_entries.containsKey(videoId)) {
+        await audioFile.delete();
+      }
       if (artworkPath != null) {
-        final file = File(artworkPath);
-        if (await file.exists()) await file.delete();
+        final artwork = File(artworkPath);
+        if (await artwork.exists()) await artwork.delete();
       }
       rethrow;
     } finally {
       _downloading.remove(videoId);
+      _activeTracks.remove(videoId);
       _progress.remove(videoId);
+      _receivedBytes.remove(videoId);
+      _totalBytes.remove(videoId);
       notifyListeners();
     }
   }

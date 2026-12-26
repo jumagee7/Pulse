@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 
@@ -91,6 +92,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   bool _trendingLoading = true;
   String? _feedError;
   bool _playingFeed = false;
+  bool _downloadsExpanded = false;
 
   @override
   void initState() {
@@ -356,7 +358,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Widget build(BuildContext context) {
     final searching = _query.trim().isNotEmpty;
     return SafeArea(
-      child: Column(
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
@@ -367,7 +372,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 onPressed: widget.onOpenSettings,
                 icon: const Icon(Icons.settings_outlined, color: pulseMuted),
               ),
-              trailing: const SizedBox(width: 48, height: 48),
+              trailing: _downloadProgressButton(),
             ),
           ),
           Padding(
@@ -404,8 +409,153 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           Expanded(child: searching ? _searchResults() : _browse()),
         ],
       ),
+          if (_downloadsExpanded && widget.handler.downloads.activeDownloads.isNotEmpty)
+            Positioned(
+              top: 56,
+              right: 14,
+              child: _activeDownloadsCard(),
+            ),
+        ],
+      ),
     );
   }
+
+  Widget _downloadProgressButton() => AnimatedBuilder(
+    animation: widget.handler.downloads,
+    builder: (context, _) {
+      final tasks = widget.handler.downloads.activeDownloads;
+      if (tasks.isEmpty) return const SizedBox(width: 48, height: 48);
+      final progress = tasks.fold<double>(0, (sum, task) => sum + task.progress) /
+          tasks.length;
+      return IconButton(
+        tooltip: 'Active downloads',
+        onPressed: () => setState(() => _downloadsExpanded = !_downloadsExpanded),
+        icon: SizedBox(
+          width: 34,
+          height: 34,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              CircularProgressIndicator(
+                value: progress > 0 ? progress : null,
+                strokeWidth: 2.8,
+                backgroundColor: pulseRaised,
+                valueColor: AlwaysStoppedAnimation<Color>(pulseRed),
+              ),
+              Text(
+                '${tasks.length}',
+                style: const TextStyle(
+                  color: pulseText,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _activeDownloadsCard() => Material(
+    color: pulseSurface,
+    elevation: 14,
+    borderRadius: BorderRadius.circular(18),
+    clipBehavior: Clip.antiAlias,
+    child: AnimatedSize(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      child: SizedBox(
+        width: 290,
+        child: AnimatedBuilder(
+          animation: widget.handler.downloads,
+          builder: (context, _) {
+            final tasks = widget.handler.downloads.activeDownloads;
+            return Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Active downloads',
+                          style: TextStyle(
+                            color: pulseText,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${tasks.length}',
+                        style: const TextStyle(color: pulseMuted, fontSize: 12),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+                        padding: EdgeInsets.zero,
+                        onPressed: () => setState(() => _downloadsExpanded = false),
+                        icon: const Icon(Icons.close_rounded, color: pulseMuted, size: 18),
+                      ),
+                    ],
+                  ),
+                  if (tasks.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Text('No active downloads', style: TextStyle(color: pulseMuted, fontSize: 12)),
+                    )
+                  else
+                    for (final task in tasks)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              task.track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: pulseText, fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 7),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: LinearProgressIndicator(
+                                      value: task.totalBytes == null || task.totalBytes == 0
+                                          ? null
+                                          : task.progress,
+                                      minHeight: 5,
+                                      backgroundColor: pulseRaised,
+                                      valueColor: AlwaysStoppedAnimation<Color>(pulseRed),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 9),
+                                Text(
+                                  task.totalBytes == null || task.totalBytes == 0
+                                      ? '${(task.receivedBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+                                      : '${(task.progress * 100).round()}%',
+                                  style: const TextStyle(color: pulseMuted, fontSize: 10, fontFeatures: [FontFeature.tabularFigures()]),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  );
 
   Widget _searchResults() {
     if (_searching) {

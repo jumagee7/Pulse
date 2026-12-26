@@ -1,37 +1,30 @@
-// just_audio's StreamAudioSource is experimental but is the supported way to
-// stream remote audio with byte-range seeking.
-// ignore_for_file: experimental_member_use
-
-import 'dart:convert';
+// Android-native YouTube extraction backed by NewPipe Extractor.
+//
+// Stream URLs are signed and temporary. They are deliberately cached only in
+// memory and re-extracted when the origin rejects a request.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:just_audio/just_audio.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import 'package:yt_extractor/yt_extractor.dart';
 
 import '../models/track.dart';
 
-/// Thin wrapper around [YoutubeExplode] that turns YouTube videos into Pulse
-/// [Track]s and resolves playable audio URLs on demand.
 class YoutubeService {
-  YoutubeService({YoutubeExplode? client})
-    : _explode = client ?? YoutubeExplode() {
+  YoutubeService({YtExtractor? extractor})
+      : _extractor = extractor ??
+            YtExtractor(timeout: const Duration(seconds: 75)) {
     _http.autoUncompress = false;
     _http.connectionTimeout = const Duration(seconds: 20);
   }
 
-  /// `sp` value that restricts a YouTube search to videos only.
-  static const _videoSearchFilter = 'EgIQAQ%253D%253D';
-
-  final YoutubeExplode _explode;
-  final HttpClient _http = HttpClient();
-  final YoutubeHttpClient _searchHttp = YoutubeHttpClient();
+  final YtExtractor _extractor;
+  final HttpClient _http = HttpClient()
+    ..autoUncompress = false
+    ..connectionTimeout = const Duration(seconds: 20);
   final Map<String, _CachedAudioStream> _audioCache = {};
   final List<String> _diagnostics = [];
-  String? _visitorData;
-  bool _visitorDataLoaded = false;
 
-  /// Recent streaming/search errors, newest last. Surfaced in Settings so
-  /// playback failures can be reported without logcat access.
   List<String> get diagnostics => List.unmodifiable(_diagnostics);
 
   void _logDiagnostic(String message) {
@@ -39,143 +32,124 @@ class YoutubeService {
     if (_diagnostics.length > 40) _diagnostics.removeAt(0);
   }
 
+  Future<void> initialize() => _extractor.init();
+
   Future<List<Track>> searchTracks(String query, {int limit = 20}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
-    // youtube_explode_dart 3.1.0's HTML search parser crashes on the current
-    // YouTube markup, so the search page is parsed here instead.
-    final url =
-        'https://www.youtube.com/results?search_query=${Uri.encodeQueryComponent(trimmed)}&sp=$_videoSearchFilter';
-    final html = await _searchHttp.getString(url);
-    final data = _extractInitialData(html);
-    if (data == null) return const [];
-
-    final tracks = <Track>[];
-    for (final renderer in _videoRenderers(data)) {
-      final track = _trackFromRenderer(renderer);
-      if (track == null) continue;
-      tracks.add(track);
-      if (tracks.length >= limit) break;
+    try {
+      final page = await _extractor.search(
+        trimmed,
+        filter: SearchFilter.videos,
+      );
+      final tracks = <Track>[];
+      for (final item in page.items) {
+        final videoId = _videoIdFromUrl(item.url);
+        if (videoId == null) continue;
+        tracks.add(
+          Track(
+            id: 'yt:$videoId',
+            title: item.name,
+            artist: item.uploaderName ?? 'YouTube',
+            path: 'https://www.youtube.com/watch?v=$videoId',
+            durationMs: (item.duration ?? 0) * 1000,
+            artworkUri: item.thumbnailUrl,
+            videoId: videoId,
+          ),
+        );
+        if (tracks.length >= limit) break;
+      }
+      return tracks;
+    } catch (error) {
+      _logDiagnostic('search "$trimmed" failed: $error');
+      rethrow;
     }
-    return tracks;
+  }
+
+  String? _videoIdFromUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return null;
+    final host = uri.host.toLowerCase();
+    if (host == 'youtu.be' || host.endsWith('.youtu.be')) {
+      return uri.pathSegments.isEmpty ? null : uri.pathSegments.first;
+    }
+    if (host.contains('youtube.com') || host.contains('youtube-nocookie.com')) {
+      final id = uri.queryParameters['v'];
+      if (id != null && id.isNotEmpty) return id;
+      final segments = uri.pathSegments;
+      final marker = segments.indexWhere(
+        (part) => part == 'shorts' || part == 'live' || part == 'embed',
+      );
+      if (marker >= 0 && marker + 1 < segments.length) {
+        return segments[marker + 1];
+      }
+    }
+    return null;
   }
 
   Future<Uri> resolveAudioUri(String videoId) async =>
       (await _resolveAudioStream(videoId)).uri;
 
   Future<_CachedAudioStream> _resolveAudioStream(String videoId) async {
+    final cached = _audioCache[videoId];
+    if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
+      return cached;
+    }
+
     try {
-      return await _resolveAudioStreamInner(videoId);
+      final info = await _extractor.getStreamInfo(
+        'https://www.youtube.com/watch?v=$videoId',
+      );
+      if (info.audioStreams.isEmpty) {
+        throw StateError('NewPipe returned no audio streams for $videoId.');
+      }
+
+      // Prefer AAC/M4A because it is the most predictable format for Android
+      // hardware decoders. Fall back to the highest-bitrate available stream.
+      final mp4Streams = info.audioStreams.where((stream) {
+        final format = (stream.format ?? '').toLowerCase();
+        final codec = (stream.codec ?? '').toLowerCase();
+        return format.contains('m4a') ||
+            format.contains('mp4') ||
+            codec.contains('mp4a');
+      }).toList()
+        ..sort((a, b) => b.averageBitrate.compareTo(a.averageBitrate));
+
+      final candidates = [...info.audioStreams]
+        ..sort((a, b) => b.averageBitrate.compareTo(a.averageBitrate));
+      final selected = mp4Streams.isNotEmpty
+          ? mp4Streams.first
+          : candidates.first;
+      final format = (selected.format ?? '').toLowerCase();
+      final codec = (selected.codec ?? '').toLowerCase();
+      final mimeType = format.contains('m4a') ||
+              format.contains('mp4') ||
+              codec.contains('mp4a')
+          ? 'audio/mp4'
+          : codec.contains('opus') || format.contains('webm')
+              ? 'audio/webm'
+              : 'audio/mpeg';
+
+      final resolved = _CachedAudioStream(
+        Uri.parse(selected.url),
+        mimeType,
+        // The extractor documents signed stream URLs as expiring in roughly
+        // six hours. Refresh after three hours to avoid playing stale URLs.
+        DateTime.now().add(const Duration(hours: 3)),
+      );
+      _audioCache[videoId] = resolved;
+      _logDiagnostic(
+        'resolved $videoId format=${selected.format} '
+        'codec=${selected.codec} bitrate=${selected.averageBitrate}',
+      );
+      return resolved;
     } catch (error) {
       _logDiagnostic('resolve $videoId failed: $error');
       rethrow;
     }
   }
 
-  Future<_CachedAudioStream> _resolveAudioStreamInner(String videoId) async {
-    final cached = _audioCache[videoId];
-    if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
-      return cached;
-    }
-    // Skip the watch page entirely: YouTube now bot-checks it ("Sign in to
-    // confirm you're not a bot"), which surfaced as VideoUnavailableException.
-    // Innertube clients are tried one at a time; the first that returns a
-    // playable manifest wins. visitorData is injected into each client
-    // context because YouTube's bot check rejects anonymous player calls.
-    Object? lastError;
-    for (final client in _streamClients(await _getVisitorData())) {
-      final name = client.payload['context']?['client']?['clientName'];
-      try {
-        final manifest = await _explode.videos.streamsClient.getManifest(
-          videoId,
-          ytClients: [client],
-          requireWatchPage: false,
-        );
-        final List<StreamInfo> candidates = manifest.audioOnly.isNotEmpty
-            ? manifest.audioOnly
-            : manifest.audio;
-        if (candidates.isEmpty) {
-          throw StateError('No audio stream is available for this video.');
-        }
-        // Prefer AAC-in-MP4: it plays far more reliably through ExoPlayer
-        // (just_audio on Android) than Opus-in-WebM, which otherwise fails
-        // as a "source error".
-        final mp4 = candidates
-            .where(
-              (stream) => stream.container.name.toLowerCase().contains('mp4'),
-            )
-            .toList();
-        final chosen = (mp4.isNotEmpty ? mp4 : candidates).withHighestBitrate();
-        final isMp4 = chosen.container.name.toLowerCase().contains('mp4');
-        final resolved = _CachedAudioStream(
-          chosen.url,
-          isMp4 ? 'audio/mp4' : 'audio/webm',
-          DateTime.now().add(const Duration(minutes: 30)),
-        );
-        _audioCache[videoId] = resolved;
-        return resolved;
-      } catch (error) {
-        lastError = error;
-        _logDiagnostic('client $name failed for $videoId: $error');
-      }
-    }
-    throw lastError ??
-        StateError('No YouTube client could resolve this video.');
-  }
-
-  /// Innertube clients tried in order. iOS manages its own visitorData; the
-  /// rest get ours injected so the player endpoint sees a consistent visitor.
-  List<YoutubeApiClient> _streamClients(String? visitorData) => [
-    _withVisitorData(YoutubeApiClient.androidSdkless, visitorData),
-    _withVisitorData(YoutubeApiClient.androidMusic, visitorData),
-    YoutubeApiClient.ios,
-    _withVisitorData(YoutubeApiClient.androidVr, visitorData),
-    _withVisitorData(YoutubeApiClient.mweb, visitorData),
-    _withVisitorData(YoutubeApiClient.tv, visitorData),
-  ];
-
-  YoutubeApiClient _withVisitorData(
-    YoutubeApiClient base,
-    String? visitorData,
-  ) {
-    if (visitorData == null) return base;
-    final payload =
-        jsonDecode(jsonEncode(base.payload)) as Map<String, dynamic>;
-    final client = payload['context']?['client'];
-    if (client is Map<String, dynamic>) {
-      client['visitorData'] = visitorData;
-    }
-    return YoutubeApiClient(payload, base.apiUrl, headers: base.headers);
-  }
-
-  /// Fetches a YouTube visitor id once per session. Bot checks on the player
-  /// endpoint are much more likely to pass with one attached.
-  Future<String?> _getVisitorData() async {
-    if (_visitorDataLoaded) return _visitorData;
-    _visitorDataLoaded = true;
-    try {
-      var response = await _searchHttp.getString(
-        'https://www.youtube.com/sw.js_data',
-        headers: const {
-          'User-Agent':
-              'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
-          'Content-Type': 'application/json',
-        },
-      );
-      if (response.startsWith(")]}'")) response = response.substring(4);
-      final data = jsonDecode(response);
-      final value = data[0][2][0][0][13];
-      if (value is String && value.isNotEmpty) _visitorData = value;
-    } catch (_) {
-      // Visitor data is best-effort; clients still work without it.
-    }
-    return _visitorData;
-  }
-
-  /// Opens a byte-range request for [videoId] and adapts it to a
-  /// [StreamAudioResponse] for just_audio. Resolves the stream URL lazily and
-  /// re-resolves once if the cached URL has expired.
   Future<StreamAudioResponse> openAudioStream(
     String videoId,
     int? start,
@@ -183,40 +157,53 @@ class YoutubeService {
   ) async {
     var stream = await _resolveAudioStream(videoId);
     var response = await _sendRangeRequest(stream.uri, start, end);
+
+    // Signed URLs can be revoked before their advertised expiry. Resolve once
+    // more on 403/410, then report the actual HTTP error to just_audio.
     if (response.statusCode == HttpStatus.forbidden ||
         response.statusCode == HttpStatus.gone) {
+      final expiredStatus = response.statusCode;
       await response.drain<void>();
       _audioCache.remove(videoId);
       stream = await _resolveAudioStream(videoId);
       response = await _sendRangeRequest(stream.uri, start, end);
+      _logDiagnostic(
+        'refreshed $videoId after HTTP $expiredStatus; '
+        'retry HTTP ${response.statusCode}',
+      );
     }
+
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _logDiagnostic(
         'stream $videoId range=$start-$end -> HTTP ${response.statusCode}',
+      );
+      await response.drain<void>();
+      throw HttpException(
+        'Audio stream request failed with HTTP ${response.statusCode}.',
+        uri: stream.uri,
       );
     }
 
     final isPartial = response.statusCode == HttpStatus.partialContent;
     final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
     int? sourceLength;
-    int? contentLength = response.contentLength >= 0
-        ? response.contentLength
-        : null;
+    int? contentLength =
+        response.contentLength >= 0 ? response.contentLength : null;
     if (contentRange != null) {
-      final match = RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)')
-          .firstMatch(contentRange);
+      final match =
+          RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)')
+              .firstMatch(contentRange);
       if (match != null) {
         final rangeStart = int.tryParse(match[1]!);
         final rangeEnd = int.tryParse(match[2]!);
         if (rangeStart != null && rangeEnd != null && rangeEnd >= rangeStart) {
           contentLength ??= rangeEnd - rangeStart + 1;
         }
-        if (match[3] != '*') {
-          sourceLength = int.tryParse(match[3]!);
-        }
+        if (match[3] != '*') sourceLength = int.tryParse(match[3]!);
       }
     }
     if (sourceLength == null && !isPartial) sourceLength = contentLength;
+
     return StreamAudioResponse(
       sourceLength: sourceLength,
       contentLength: contentLength,
@@ -233,156 +220,14 @@ class YoutubeService {
   ) async {
     final request = await _http.getUrl(uri);
     request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    request.headers.set(HttpHeaders.userAgentHeader, 'com.google.android.youtube/20.10.38');
     if (start != null) {
       request.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-${end ?? ''}');
     }
     return request.close();
   }
 
-  Map<String, dynamic>? _extractInitialData(String html) {
-    final marker = html.indexOf('ytInitialData');
-    if (marker < 0) return null;
-    final start = html.indexOf('{', marker);
-    if (start < 0) return null;
-    final slice = _sliceJsonObject(html, start);
-    if (slice == null) return null;
-    try {
-      final decoded = json.decode(slice);
-      return decoded is Map<String, dynamic> ? decoded : null;
-    } on FormatException {
-      return null;
-    }
-  }
-
-  /// Returns the substring of [source] starting at [start] that spans exactly
-  /// one balanced `{...}` object, respecting escaped quotes inside strings.
-  String? _sliceJsonObject(String source, int start) {
-    var depth = 0;
-    var inString = false;
-    var escaped = false;
-    for (var index = start; index < source.length; index++) {
-      final unit = source.codeUnitAt(index);
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (unit == 0x5C) {
-          escaped = true;
-        } else if (unit == 0x22) {
-          inString = false;
-        }
-        continue;
-      }
-      if (unit == 0x22) {
-        inString = true;
-      } else if (unit == 0x7B) {
-        depth++;
-      } else if (unit == 0x7D) {
-        depth--;
-        if (depth == 0) return source.substring(start, index + 1);
-      }
-    }
-    return null;
-  }
-
-  List<Map<String, dynamic>> _videoRenderers(Map<String, dynamic> data) {
-    final renderers = <Map<String, dynamic>>[];
-    void collect(dynamic node) {
-      if (node is Map) {
-        final video = node['videoRenderer'];
-        if (video is Map) {
-          renderers.add(video.cast<String, dynamic>());
-          return;
-        }
-        for (final value in node.values) {
-          collect(value);
-        }
-      } else if (node is List) {
-        for (final item in node) {
-          collect(item);
-        }
-      }
-    }
-
-    collect(data);
-    return renderers;
-  }
-
-  Track? _trackFromRenderer(Map<String, dynamic> renderer) {
-    final videoId = renderer['videoId'];
-    if (videoId is! String || videoId.isEmpty) return null;
-    final title = _runsText(renderer['title']);
-    if (title == null) return null;
-    final author =
-        _runsText(renderer['ownerText']) ??
-        _runsText(renderer['longBylineText']) ??
-        _runsText(renderer['shortBylineText']);
-    return Track(
-      id: 'yt:$videoId',
-      title: title,
-      artist: author ?? 'YouTube',
-      path: 'https://www.youtube.com/watch?v=$videoId',
-      durationMs: _parseDurationMs(_simpleText(renderer['lengthText'])),
-      artworkUri: _bestThumbnailUrl(renderer['thumbnail']),
-      videoId: videoId,
-    );
-  }
-
-  String? _runsText(dynamic node) {
-    if (node is! Map) return null;
-    final runs = node['runs'];
-    if (runs is List) {
-      final buffer = StringBuffer();
-      for (final run in runs) {
-        if (run is Map && run['text'] is String) buffer.write(run['text']);
-      }
-      final text = buffer.toString().trim();
-      if (text.isNotEmpty) return text;
-    }
-    return _simpleText(node);
-  }
-
-  String? _simpleText(dynamic node) {
-    if (node is Map && node['simpleText'] is String) {
-      final text = (node['simpleText'] as String).trim();
-      if (text.isNotEmpty) return text;
-    }
-    return null;
-  }
-
-  int _parseDurationMs(String? text) {
-    if (text == null) return 0;
-    var seconds = 0;
-    for (final part in text.split(':')) {
-      final value = int.tryParse(part.trim());
-      if (value == null) return 0;
-      seconds = seconds * 60 + value;
-    }
-    return seconds * 1000;
-  }
-
-  String? _bestThumbnailUrl(dynamic thumbnail) {
-    if (thumbnail is! Map) return null;
-    final thumbnails = thumbnail['thumbnails'];
-    if (thumbnails is! List) return null;
-    String? best;
-    var bestWidth = -1;
-    for (final item in thumbnails) {
-      if (item is! Map) continue;
-      final url = item['url'];
-      if (url is! String) continue;
-      final width = item['width'];
-      final value = width is int ? width : 0;
-      if (value >= bestWidth) {
-        bestWidth = value;
-        best = url;
-      }
-    }
-    return best;
-  }
-
   void close() {
-    _explode.close();
-    _searchHttp.close();
     _http.close(force: true);
   }
 }
@@ -395,10 +240,6 @@ class _CachedAudioStream {
   final DateTime expiresAt;
 }
 
-/// A [StreamAudioSource] that resolves the YouTube audio URL lazily, the moment
-/// a track is about to play. This keeps the queue cheap to build (only the
-/// current track hits the network) and sidesteps short-lived stream URLs by
-/// re-resolving on every request.
 class YoutubeStreamAudioSource extends StreamAudioSource {
   YoutubeStreamAudioSource({
     required this.videoId,
@@ -415,10 +256,6 @@ class YoutubeStreamAudioSource extends StreamAudioSource {
 }
 
 /// Generates an endless, non-repeating feed of tracks for the Discover page.
-///
-/// The feed cycles through a curated pool of search seeds and appends a small
-/// batch at a time, so the list populates gradually as the user scrolls while
-/// never showing the same video twice.
 class DiscoverFeed {
   DiscoverFeed(this._service);
 
@@ -464,9 +301,8 @@ class DiscoverFeed {
     _error = null;
   }
 
-  /// Appends up to [batchSize] fresh tracks and returns only the new entries.
   Future<List<Track>> loadMore({int batchSize = 6}) async {
-    if (_loading) return const [];
+    if (_loading || _seeds.isEmpty) return const [];
     _loading = true;
     try {
       final added = <Track>[];
