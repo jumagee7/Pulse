@@ -1159,8 +1159,8 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                 ),
                                 const SizedBox(width: 24),
                                 SizedBox(
-                                  width: MediaQuery.of(context).orientation == Orientation.portrait ? 112 : 88,
-                                  height: MediaQuery.of(context).orientation == Orientation.portrait ? 112 : 88,
+                                  width: MediaQuery.of(context).orientation == Orientation.portrait ? 76 : 68,
+                                  height: MediaQuery.of(context).orientation == Orientation.portrait ? 76 : 68,
                                   child: FilledButton(
                                     onPressed: _castActive ? _toggleCastPlayback : _togglePlayback,
                                     style: FilledButton.styleFrom(
@@ -1177,7 +1177,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                                   : value.isPlaying)
                                           ? Icons.pause_rounded
                                           : Icons.play_arrow_rounded,
-                                      size: 42,
+                                      size: 34,
                                     ),
                                   ),
                                 ),
