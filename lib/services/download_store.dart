@@ -372,6 +372,8 @@ class DownloadStore extends ChangeNotifier {
 
       }
 
+      // Resolve the final file after the verified partial has been renamed.
+      final completedAudioFile = audioFile!;
       // Resolve and save the exact YouTube thumbnail before publishing. For
       // M4A, also write the cover and text tags into the audio container itself.
       debugPrint('[PulseDownload][$videoId] audio verified bytes=${await completedAudioFile.length()}');
@@ -384,7 +386,6 @@ class DownloadStore extends ChangeNotifier {
           artwork.extension,
         );
       }
-      final completedAudioFile = audioFile!;
       final parsedTitle = YoutubeTitleParser.parse(track.title);
       final parsedArtist = parsedTitle.artist;
       final resolvedArtist = _isUsableArtist(parsedArtist)
