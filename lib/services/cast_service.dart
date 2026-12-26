@@ -77,10 +77,23 @@ class PulseCastService {
                           ? 'audio/wav'
                           : 'audio/mpeg';
       final artwork = Uri.tryParse(track.artworkUri ?? '');
-      final images = artwork != null &&
-              (artwork.scheme == 'https' || artwork.scheme == 'http')
-          ? [GoogleCastImage(url: artwork, height: 512, width: 512)]
-          : <GoogleCastImage>[];
+      final hasArtwork = track.artworkUri?.trim().isNotEmpty == true;
+      final remoteArtwork = artwork != null &&
+          (artwork.scheme == 'https' || artwork.scheme == 'http');
+      final artworkUrl = remoteArtwork
+          ? artwork
+          : hasArtwork
+              ? Uri(
+                  scheme: 'http',
+                  host: host,
+                  port: server.port,
+                  path: '/pulse-artwork',
+                  queryParameters: {'id': track.id},
+                )
+              : null;
+      final images = artworkUrl == null
+          ? <GoogleCastImage>[]
+          : [GoogleCastImage(url: artworkUrl, height: 512, width: 512)];
       final mediaUrl = Uri(
         scheme: 'http',
         host: host,
@@ -207,7 +220,16 @@ class PulseCastService {
       final trackId = request.uri.queryParameters['id'];
       final track = trackId == null ? null : _tracksById[trackId];
       final handler = _handler;
-      if (request.uri.path != '/pulse-audio' || track == null || handler == null) {
+      if (track == null || handler == null) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      if (request.uri.path == '/pulse-artwork') {
+        await _serveArtwork(response, track);
+        return;
+      }
+      if (request.uri.path != '/pulse-audio') {
         response.statusCode = HttpStatus.notFound;
         await response.close();
         return;
@@ -299,6 +321,42 @@ class PulseCastService {
     }
   }
 
+  Future<void> _serveArtwork(HttpResponse response, Track track) async {
+    final raw = track.artworkUri;
+    if (raw == null || raw.trim().isEmpty) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+    final uri = Uri.tryParse(raw);
+    final cacheKey = 'artwork:$raw';
+    final path = uri?.scheme == 'content'
+        ? (_preparedFiles[cacheKey] ??= await const MethodChannel('com.pulse/media').invokeMethod<String>('copyForCast', {'uri': raw}) ?? '')
+        : uri?.scheme == 'file'
+            ? uri!.toFilePath()
+            : raw;
+    final file = File(path);
+    if (!await file.exists()) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+    final lower = path.toLowerCase();
+    final mime = lower.endsWith('.webp')
+        ? 'image/webp'
+        : lower.endsWith('.png')
+            ? 'image/png'
+            : lower.endsWith('.gif')
+                ? 'image/gif'
+                : lower.endsWith('.avif')
+                    ? 'image/avif'
+                    : 'image/jpeg';
+    response.headers.contentType = ContentType.parse(mime);
+    response.headers.set(HttpHeaders.cacheControlHeader, 'public, max-age=3600');
+    response.headers.contentLength = await file.length();
+    await response.addStream(file.openRead());
+    await response.close();
+  }
   void _copyHeader(HttpClientResponse source, HttpResponse target, String name) {
     final value = source.headers.value(name);
     if (value != null) target.headers.set(name, value);
