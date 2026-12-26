@@ -1152,8 +1152,8 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                 ),
                                 const SizedBox(width: 24),
                                 SizedBox(
-                                  width: 88,
-                                  height: 88,
+                                  width: MediaQuery.of(context).orientation == Orientation.portrait ? 112 : 88,
+                                  height: MediaQuery.of(context).orientation == Orientation.portrait ? 112 : 88,
                                   child: FilledButton(
                                     onPressed: _castActive ? _toggleCastPlayback : _togglePlayback,
                                     style: FilledButton.styleFrom(
@@ -1230,13 +1230,17 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                       onChanged: (value) =>
                                           setState(() => _seekValue = value),
                                       onChangeEnd: (value) async {
-                                        await _controller.seekTo(
-                                          Duration(milliseconds: value.round()),
-                                        );
-                                        if (mounted) {
-                                          setState(() => _seeking = false);
+                                        final target = Duration(milliseconds: value.round());
+                                        if (_castActive) {
+                                          await GoogleCastRemoteMediaClient.instance.seek(
+                                            GoogleCastMediaSeekOption(position: target),
+                                          );
+                                          _castPosition = target;
+                                        } else {
+                                          await _controller.seekTo(target);
                                         }
-                                        if (_controller.value.isPlaying) {
+                                        if (mounted) setState(() => _seeking = false);
+                                        if (_castActive || _controller.value.isPlaying) {
                                           _scheduleControlsHide();
                                         }
                                       },
