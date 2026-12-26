@@ -336,16 +336,27 @@ class _JumpBackCard extends StatelessWidget {
             ),
             const SizedBox(width: 4),
             Container(
-              width: 30,
-              height: 30,
+              width: 38,
+              height: 38,
               decoration: BoxDecoration(
-                color: pulseRed,
-                borderRadius: BorderRadius.circular(9),
+                borderRadius: BorderRadius.circular(13),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    pulseRed.withValues(alpha: 0.45),
+                    pulseRed.withValues(alpha: 0.25),
+                  ],
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.25),
+                  width: 1.2,
+                ),
               ),
               child: const Icon(
                 Icons.play_arrow_rounded,
                 color: Colors.white,
-                size: 20,
+                size: 23,
               ),
             ),
           ],
