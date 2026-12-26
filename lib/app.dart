@@ -159,6 +159,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
   void dispose() {
     unawaited(_persistPlaybackSnapshot());
     WidgetsBinding.instance.removeObserver(this);
+    widget.handler.setQueueExtender(null);
     pulseThemePalette.removeListener(_onWidgetThemeChanged);
     unawaited(_mediaItemSubscription?.cancel());
     unawaited(_playbackStateSubscription?.cancel());
@@ -597,7 +598,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
       // gives the queue a useful mix rather than one artist's entire catalogue.
       if (additions.length >= 6) break;
     }
-    if (additions.isNotEmpty) {
+    if (additions.isNotEmpty && mounted) {
       await widget.handler.appendToQueue(additions);
       _logDiagnosticEvent('online queue added ${additions.length} tracks after "${current.title}"');
     }
