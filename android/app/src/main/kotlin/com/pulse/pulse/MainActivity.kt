@@ -50,6 +50,19 @@ class MainActivity : AudioServiceActivity() {
                             result.success(isIgnoringBatteryOptimizations())
                         "requestIgnoreBatteryOptimizations" ->
                             result.success(requestIgnoreBatteryOptimizations())
+                        "copyForCast" -> {
+                            val rawUri = call.argument<String>("uri")
+                                ?: error("A media URI is required.")
+                            val sourceUri = Uri.parse(rawUri)
+                            require(sourceUri.scheme == "content") { "Only content URIs can be copied for casting." }
+                            val castDir = java.io.File(cacheDir, "pulse_cast").apply { mkdirs() }
+                            val destination = java.io.File(castDir, "${System.currentTimeMillis()}_${sourceUri.lastPathSegment ?: "track"}")
+                            contentResolver.openInputStream(sourceUri).use { input ->
+                                requireNotNull(input) { "Could not open the selected audio file." }
+                                destination.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            result.success(destination.absolutePath)
+                        }
                         "scanAudio" -> result.success(MediaCatalog.scanAudio(this))
                         "scanVideos" -> result.success(MediaCatalog.scanVideos(this))
                         "loadArtwork" -> {
