@@ -42,9 +42,7 @@ class PulseAudioHandler extends BaseAudioHandler
     _player.durationStream.listen((duration) {
       final index = _player.currentIndex;
       if (duration != null && index != null && index < _tracks.length) {
-        mediaItem.add(
-          _tracks[index].toMediaItem().copyWith(duration: duration),
-        );
+        unawaited(publishTrackMetadata(_tracks[index], duration: duration));
       }
     });
   }
@@ -83,8 +81,8 @@ class PulseAudioHandler extends BaseAudioHandler
   /// Publishes a notification-ready MediaItem. Prefer artwork resolved from
   /// the actual audio file (including embedded M4A cover art) over a
   /// MediaStore album-art URI, which may be missing or point to no image.
-  Future<void> publishTrackMetadata(Track track) async {
-    final fallback = track.toMediaItem();
+  Future<void> publishTrackMetadata(Track track, {Duration? duration}) async {
+    final fallback = track.toMediaItem().copyWith(duration: duration);
     try {
       final artwork = await MediaCatalog().loadArtwork(
         track.artworkUri,
