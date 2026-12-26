@@ -35,7 +35,14 @@ class Track {
     title: title,
     artist: artist,
     album: isYoutube ? 'YouTube' : 'Pulse Library',
-    artUri: artworkUri == null ? null : Uri.parse(artworkUri!),
+    // Always provide Android's media notification with a valid artwork URI.
+    // The native drawable is a dark Pulse-branded fallback, not a white
+    // empty-artwork placeholder. Real track artwork takes precedence.
+    artUri: Uri.parse(
+      artworkUri?.trim().isNotEmpty == true
+          ? artworkUri!.trim()
+          : 'android.resource://com.pulse.pulse/drawable/pulse_notification_artwork',
+    ),
     duration: Duration(milliseconds: durationMs),
     extras: {'path': path, if (videoId != null) 'videoId': videoId},
   );
