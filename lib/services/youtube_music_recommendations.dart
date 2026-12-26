@@ -28,7 +28,7 @@ class YoutubeMusicRecommendations {
     request.headers
       ..set(HttpHeaders.contentTypeHeader, 'application/json; charset=UTF-8')
       ..set(HttpHeaders.acceptHeader, 'application/json')
-      ..set(HttpHeaders.originHeader, 'https://music.youtube.com')
+      ..set('Origin', 'https://music.youtube.com')
       ..set(HttpHeaders.refererHeader, 'https://music.youtube.com/')
       ..set(HttpHeaders.userAgentHeader, 'com.google.android.youtube/20.10.38');
     request.write(jsonEncode({
