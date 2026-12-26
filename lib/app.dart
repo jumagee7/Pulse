@@ -78,6 +78,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _showPlaylistsOnly = false;
   bool _showDownloadsOnly = false;
   int _nowPlayingReturnTab = 0;
+  int _queueSearchCursor = 0;
   int _lastSavedPositionBucket = -1;
   int _lastVideoPositionBucket = -1;
   String? _loadingError;
@@ -100,6 +101,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     pulseThemePalette.addListener(_onWidgetThemeChanged);
+    widget.handler.setQueueExtender(_extendOnlineQueue);
     _mediaItemSubscription = widget.handler.mediaItem.listen((item) {
       _widgetMediaItem = item;
       _lastWidgetPositionSecond = -1;
@@ -546,6 +548,58 @@ class _PulseAppShellState extends State<_PulseAppShell>
       await _store.saveSongDisplayStyle(style.name);
     } on PlatformException catch (error) {
       _showMessage(error.message ?? 'Could not save song display settings.');
+    }
+  }
+
+  Future<void> _extendOnlineQueue() async {
+    final queued = widget.handler.queuedTracks;
+    final index = widget.handler.currentIndex;
+    if (index == null || index < 0 || index >= queued.length) return;
+    final current = queued[index];
+    if (current.videoId == null) return;
+
+    final existingIds = queued.map((track) => track.id).toSet();
+    final artist = current.artist.trim();
+    final title = current.title.trim();
+    final queries = <String>[
+      if (artist.isNotEmpty && artist.toLowerCase() != 'youtube')
+        '$artist songs',
+      if (artist.isNotEmpty && title.isNotEmpty)
+        'songs like $title by $artist',
+      if (title.isNotEmpty) '$title similar songs',
+      if (artist.isNotEmpty && artist.toLowerCase() != 'youtube')
+        'best of $artist',
+    ];
+    if (queries.isEmpty) return;
+
+    final start = _queueSearchCursor++ % queries.length;
+    final additions = <Track>[];
+    for (var attempt = 0; attempt < queries.length && additions.length < 10; attempt++) {
+      final query = queries[(start + attempt) % queries.length];
+      try {
+        final results = await widget.handler.youtube.searchTracks(query, limit: 18);
+        for (final candidate in results) {
+          final id = candidate.id;
+          final duration = candidate.durationMs;
+          if (existingIds.contains(id) ||
+              additions.any((track) => track.id == id) ||
+              duration < 45000 ||
+              duration > const Duration(minutes: 15).inMilliseconds) {
+            continue;
+          }
+          additions.add(candidate);
+          if (additions.length >= 10) break;
+        }
+      } catch (error) {
+        _logDiagnosticEvent('queue search "$query" failed: $error');
+      }
+      // One successful search batch is enough; a second query fills gaps and
+      // gives the queue a useful mix rather than one artist's entire catalogue.
+      if (additions.length >= 6) break;
+    }
+    if (additions.isNotEmpty) {
+      await widget.handler.appendToQueue(additions);
+      _logDiagnosticEvent('online queue added ${additions.length} tracks after "${current.title}"');
     }
   }
 
