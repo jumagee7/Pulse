@@ -678,7 +678,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.cast_rounded, color: pulseRed),
+                    Icon(Icons.cast_rounded, color: pulseRed),
                     const SizedBox(width: 10),
                     const Expanded(
                       child: Text(
@@ -728,7 +728,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                         itemBuilder: (context, index) {
                           final device = devices[index];
                           return ListTile(
-                            leading: const Icon(Icons.tv_rounded, color: pulseRed),
+                            leading: Icon(Icons.tv_rounded, color: pulseRed),
                             title: Text(device.friendlyName,
                                 style: const TextStyle(color: pulseText)),
                             subtitle: Text(device.modelName ?? 'Google Cast device',
@@ -1052,7 +1052,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                           ),
                   ),
                   if (value.isInitialized && value.isBuffering)
-                    const Center(
+                    Center(
                       child: SizedBox(
                         width: 46,
                         height: 46,
