@@ -73,6 +73,8 @@ class PulseAudioHandler extends BaseAudioHandler
   /// failures can be reported without logcat access.
   List<String> get diagnostics => List.unmodifiable(_diagnostics);
 
+  void clearDiagnostics() => _diagnostics.clear();
+
   void _logDiagnostic(String message) {
     _diagnostics.add('${DateTime.now().toIso8601String()} $message');
     if (_diagnostics.length > 40) _diagnostics.removeAt(0);
