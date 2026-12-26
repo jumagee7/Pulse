@@ -19,6 +19,7 @@ import 'services/library_store.dart';
 import 'services/lyrics_service.dart';
 import 'services/media_catalog.dart';
 import 'services/music_handler.dart';
+import 'services/youtube_music_recommendations.dart';
 import 'widgets/pulse_widgets.dart';
 
 class PulseApp extends StatelessWidget {
@@ -572,9 +573,42 @@ class _PulseAppShellState extends State<_PulseAppShell>
     final index = widget.handler.currentIndex;
     if (index == null || index < 0 || index >= queued.length) return;
     final current = queued[index];
-    if (current.videoId == null) return;
+    final videoId = current.videoId;
+    if (videoId == null) return;
 
     final existingIds = queued.map((track) => track.id).toSet();
+    final additions = <Track>[];
+
+    void accept(Track candidate) {
+      final duration = candidate.durationMs;
+      if (existingIds.contains(candidate.id) ||
+          additions.any((track) => track.id == candidate.id) ||
+          duration < 45000 ||
+          duration > const Duration(minutes: 15).inMilliseconds) {
+        return;
+      }
+      additions.add(candidate);
+    }
+
+    // Prefer YouTube Music's own radio generated from the current song.
+    // This endpoint is unofficial, so keep search as a resilient fallback.
+    final radio = YoutubeMusicRecommendations();
+    try {
+      final recommendations = await radio.radioForVideo(videoId, limit: 24);
+      for (final candidate in recommendations) {
+        accept(candidate);
+        if (additions.length >= 10) break;
+      }
+      _logDiagnosticEvent(
+        'YouTube Music radio returned ${recommendations.length}; '
+        'accepted ${additions.length} tracks after "${current.title}"',
+      );
+    } catch (error) {
+      _logDiagnosticEvent('YouTube Music radio failed; using search fallback: $error');
+    } finally {
+      radio.close();
+    }
+
     final artist = current.artist.trim();
     final title = current.title.trim();
     final queries = <String>[
@@ -586,36 +620,34 @@ class _PulseAppShellState extends State<_PulseAppShell>
       if (artist.isNotEmpty && artist.toLowerCase() != 'youtube')
         'best of $artist',
     ];
-    if (queries.isEmpty) return;
 
-    final start = _queueSearchCursor++ % queries.length;
-    final additions = <Track>[];
-    for (var attempt = 0; attempt < queries.length && additions.length < 10; attempt++) {
-      final query = queries[(start + attempt) % queries.length];
-      try {
-        final results = await widget.handler.youtube.searchTracks(query, limit: 18);
-        for (final candidate in results) {
-          final id = candidate.id;
-          final duration = candidate.durationMs;
-          if (existingIds.contains(id) ||
-              additions.any((track) => track.id == id) ||
-              duration < 45000 ||
-              duration > const Duration(minutes: 15).inMilliseconds) {
-            continue;
+    if (additions.length < 6 && queries.isNotEmpty) {
+      final start = _queueSearchCursor++ % queries.length;
+      for (var attempt = 0;
+          attempt < queries.length && additions.length < 10;
+          attempt++) {
+        final query = queries[(start + attempt) % queries.length];
+        try {
+          final results = await widget.handler.youtube.searchTracks(
+            query,
+            limit: 18,
+          );
+          for (final candidate in results) {
+            accept(candidate);
+            if (additions.length >= 10) break;
           }
-          additions.add(candidate);
-          if (additions.length >= 10) break;
+        } catch (error) {
+          _logDiagnosticEvent('queue search "$query" failed: $error');
         }
-      } catch (error) {
-        _logDiagnosticEvent('queue search "$query" failed: $error');
+        if (additions.length >= 6) break;
       }
-      // One successful search batch is enough; a second query fills gaps and
-      // gives the queue a useful mix rather than one artist's entire catalogue.
-      if (additions.length >= 6) break;
     }
+
     if (additions.isNotEmpty && mounted) {
       await widget.handler.appendToQueue(additions);
-      _logDiagnosticEvent('online queue added ${additions.length} tracks after "${current.title}"');
+      _logDiagnosticEvent(
+        'online queue added ${additions.length} tracks after "${current.title}"',
+      );
     }
   }
 
