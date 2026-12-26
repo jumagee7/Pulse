@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,13 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object MediaCatalog {
+    // Album art is shared by many tracks. Cache it by album-art URI so a
+    // library list does not reopen and decode the same cover for every row.
+    private val albumArtworkCache = object : LruCache<String, ByteArray>(8 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int =
+            (value.size / 1024).coerceAtLeast(1)
+    }
+
     private fun audioCollection() =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -53,9 +61,14 @@ object MediaCatalog {
     }
 
     private fun albumArtBytes(context: Context, artworkUri: String?): ByteArray? {
-        val uri = artworkUri?.let(Uri::parse) ?: return null
+        val raw = artworkUri ?: return null
+        albumArtworkCache.get(raw)?.let { return it }
+        val uri = raw.let(Uri::parse)
         return try {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            albumArtworkCache.put(raw, bytes)
+            bytes
         } catch (error: Exception) {
             null
         }
