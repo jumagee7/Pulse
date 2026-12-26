@@ -150,6 +150,27 @@ class PulseCastService {
       unawaited(handler.publishTrackMetadata(track));
     });
   }
+  /// Starts or resumes playback on the currently connected receiver.
+  Future<void> playOnCast() async {
+    if (!isConnected) return;
+    await GoogleCastRemoteMediaClient.instance.play();
+  }
+
+  /// Pauses the receiver without touching the phone's already-paused decoder.
+  Future<void> pauseOnCast() async {
+    if (!isConnected) return;
+    await GoogleCastRemoteMediaClient.instance.pause();
+  }
+
+  /// Seeks the active receiver. Kept separate from the local player seek so
+  /// audio_service and in-app controls share the same routing behavior.
+  Future<void> seekOnCast(Duration position) async {
+    if (!isConnected) return;
+    await GoogleCastRemoteMediaClient.instance.seek(
+      GoogleCastMediaSeekOption(position: position),
+    );
+  }
+
   Future<void> togglePlayback(PulseAudioHandler handler) async {
     if (!isConnected) {
       await handler.toggle();
