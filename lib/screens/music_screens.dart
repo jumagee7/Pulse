@@ -1132,14 +1132,17 @@ class NowPlayingScreen extends StatelessWidget {
                         ),
                         SizedBox(height: compact ? 1 : 5),
                         StreamBuilder<Duration>(
-                          stream: handler.player.positionStream,
-                          builder: (context, positionSnapshot) =>
-                              StreamBuilder(
+                          stream: GoogleCastRemoteMediaClient.instance.playerPositionStream,
+                          builder: (context, castPositionSnapshot) =>
+                              StreamBuilder<Duration>(
+                            stream: handler.player.positionStream,
+                            builder: (context, positionSnapshot) =>
+                                StreamBuilder(
                             stream: GoogleCastRemoteMediaClient.instance.mediaStatusStream,
                             builder: (context, castSnapshot) {
                               final casting = PulseCastService.instance.isConnected;
                               final position = casting
-                                  ? GoogleCastRemoteMediaClient.instance.playerPosition
+                                  ? castPositionSnapshot.data ?? GoogleCastRemoteMediaClient.instance.playerPosition
                                   : positionSnapshot.data ?? Duration.zero;
                               final shownDuration = casting
                                   ? castSnapshot.data?.mediaInformation?.duration ?? duration
@@ -1171,6 +1174,8 @@ class NowPlayingScreen extends StatelessWidget {
                               );
                             },
                           ),
+                        ),
+                              ),
                         ),
                         SizedBox(height: compact ? 3 : 8),
                         Container(
