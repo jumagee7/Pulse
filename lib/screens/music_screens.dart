@@ -1185,7 +1185,6 @@ class NowPlayingScreen extends StatelessWidget {
                           ),
                         ),
                               ),
-                        ),
                         SizedBox(height: compact ? 3 : 8),
                         Container(
                           padding: EdgeInsets.symmetric(
