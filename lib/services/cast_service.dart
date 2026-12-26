@@ -106,9 +106,24 @@ class PulseCastService {
         playPosition: handler.player.position,
       ),
     );
+    _watchRemoteMedia(handler);
+    final initialTrack = tracks[initialIndex];
+    if (handler.mediaItem.value?.id != initialTrack.id) {
+      handler.mediaItem.add(initialTrack.toMediaItem());
+    }
     await handler.pause();
   }
 
+  void _watchRemoteMedia(PulseAudioHandler handler) {
+    _mediaStatusSubscription?.cancel();
+    _mediaStatusSubscription = GoogleCastRemoteMediaClient.instance.mediaStatusStream.listen((status) {
+      final contentId = status?.mediaInformation?.contentId;
+      if (contentId == null) return;
+      final track = _tracksById[contentId];
+      if (track == null || handler.mediaItem.value?.id == track.id) return;
+      handler.mediaItem.add(track.toMediaItem());
+    });
+  }
   Future<void> togglePlayback(PulseAudioHandler handler) async {
     if (!isConnected) {
       await handler.toggle();
