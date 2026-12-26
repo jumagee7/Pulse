@@ -298,11 +298,29 @@ class PulseCastService {
   }
 
   Future<void> disconnect() async {
+    final handler = _handler;
+    final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+    final remoteContentId = GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId;
+    final wasConnected = isConnected;
     await GoogleCastSessionManager.instance.endSessionAndStopCasting();
+    if (wasConnected && handler != null) {
+      final index = remoteContentId == null ? -1 : handler.queuedTracks.indexWhere((track) => track.id == remoteContentId);
+      if (index >= 0) {
+        await handler.player.seek(remotePosition, index: index);
+      } else {
+        await handler.seek(remotePosition);
+      }
+      await handler.play();
+    }
+    await _mediaStatusSubscription?.cancel();
+    _mediaStatusSubscription = null;
     _tracksById.clear();
+    _handler = null;
   }
 
   Future<void> dispose() async {
+    await _mediaStatusSubscription?.cancel();
+    _mediaStatusSubscription = null;
     await _server?.close(force: true);
     _server = null;
     _http?.close(force: true);
