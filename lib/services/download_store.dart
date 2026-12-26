@@ -171,7 +171,7 @@ class DownloadStore extends ChangeNotifier {
         Track(
           id: 'yt:${entry.key}',
           title: entry.value.title,
-          artist: entry.value.artist.trim().isEmpty ? 'Unknown artist' : entry.value.artist,
+          artist: entry.value.artist,
           path: entry.value.path,
           durationMs: entry.value.durationMs,
           artworkUri: entry.value.artworkPath != null
@@ -377,7 +377,9 @@ class DownloadStore extends ChangeNotifier {
       final completedAudioFile = audioFile!;
       final resolvedArtist = artwork?.artist?.trim().isNotEmpty == true
           ? artwork!.artist!.trim()
-          : track.artist;
+          : _isUsableArtist(track.artist)
+              ? track.artist.trim()
+              : '';
       if (completedAudioFile.path.toLowerCase().endsWith('.m4a')) {
         try {
           final sourceBytes = await completedAudioFile.readAsBytes();
@@ -584,27 +586,35 @@ class DownloadStore extends ChangeNotifier {
     return _directory = directory;
   }
 
+  String _normalizeTrackText(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'\[[^\]]*\]|\([^)]*\)'), ' ')
+      .replaceAll(RegExp(r'\b(official|video|audio|lyrics|lyric|visualizer|visualiser|hd|4k|remastered|remaster|explicit|clean)\b'), ' ')
+      .replaceAll(RegExp(r'\b(feat|featuring|ft)\.?\b'), ' ')
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .trim()
+      .replaceAll(RegExp(r'\s+'), ' ');
+
+  bool _isUsableArtist(String? value) {
+    final artist = value?.trim().toLowerCase() ?? '';
+    return artist.isNotEmpty &&
+        !const {'unknown', 'unknown artist', 'youtube', 'youtube music',
+          'various artists', 'n/a', 'null'}.contains(artist);
+  }
+
   Future<({Uint8List bytes, String extension, String? artist})?> _downloadArtwork(
     Track track,
   ) async {
     final candidates = <({String url, String? artist})>[];
-    final cleanedTitle = track.title
-        .replaceAll('(Official Music Video)', '')
-        .replaceAll('(Official Video)', '')
-        .replaceAll('(Lyrics)', '')
-        .replaceAll(' - Official Video', '')
-        .replaceAll(' (Audio)', '')
-        .trim();
-    String normalize(String value) =>
-        value.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+    final cleanedTitle = _normalizeTrackText(track.title);
+    final knownArtist = _isUsableArtist(track.artist) ? track.artist.trim() : null;
 
-    // Search a track catalogue first: YouTube thumbnails often identify the
-    // video/channel, not the recording's individual cover artwork.
     try {
+      final term = [cleanedTitle, if (knownArtist != null) knownArtist].join(' ');
       final lookup = Uri.https('itunes.apple.com', '/search', {
-        'term': cleanedTitle,
+        'term': term,
         'entity': 'song',
-        'limit': '25',
+        'limit': '50',
       });
       final request = await _http.getUrl(lookup);
       final response = await request.close();
@@ -616,41 +626,64 @@ class DownloadStore extends ChangeNotifier {
         }
         final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
         if (decoded is Map<String, dynamic> && decoded['results'] is List) {
-          final wanted = normalize(cleanedTitle);
-          Map<String, dynamic>? match;
+          final wantedWords = cleanedTitle.split(' ').where((word) => word.length > 1).toSet();
+          Map<String, dynamic>? best;
+          var bestScore = 0.0;
           for (final item in (decoded['results'] as List).whereType<Map<String, dynamic>>()) {
-            if (normalize(item['trackName']?.toString() ?? '') == wanted) {
-              match = item;
-              break;
+            final name = _normalizeTrackText(item['trackName']?.toString() ?? '');
+            if (name.isEmpty || wantedWords.isEmpty) continue;
+            final candidateWords = name.split(' ').where((word) => word.length > 1).toSet();
+            if (candidateWords.isEmpty) continue;
+            final overlap = wantedWords.intersection(candidateWords).length;
+            final precision = overlap / wantedWords.length;
+            final recall = overlap / candidateWords.length;
+            var score = (precision + recall) == 0 ? 0.0 : 2 * precision * recall / (precision + recall);
+            if (name == cleanedTitle) {
+              score = 1.0;
+            } else if (name.contains(cleanedTitle) || cleanedTitle.contains(name)) {
+              score = score < 0.88 ? 0.88 : score;
+            }
+            final candidateArtist = item['artistName']?.toString();
+            if (knownArtist != null && _isUsableArtist(candidateArtist)) {
+              final a = _normalizeTrackText(knownArtist);
+              final b = _normalizeTrackText(candidateArtist!);
+              if (a == b || a.contains(b) || b.contains(a)) score += 0.08;
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              best = item;
             }
           }
-          final image = match?['artworkUrl100']?.toString();
-          if (image != null && image.isNotEmpty) {
-            candidates.add((
-              url: image.replaceFirst('100x100bb', '600x600bb'),
-              artist: match?['artistName']?.toString(),
-            ));
+          if (best != null && bestScore >= 0.58) {
+            final image = best['artworkUrl100']?.toString();
+            if (image != null && image.isNotEmpty) {
+              final artist = best['artistName']?.toString();
+              candidates.add((
+                url: image.replaceFirst('100x100bb', '600x600bb'),
+                artist: _isUsableArtist(artist) ? artist : null,
+              ));
+            }
           }
         }
       } else {
         await response.drain<void>();
       }
     } catch (error) {
-      debugPrint('Pulse artwork catalogue lookup failed for ${track.title}: $error');
+      debugPrint('Pulse artwork catalogue lookup failed: $error');
     }
 
     final uri = track.artworkUri;
     if (uri != null &&
         (uri.startsWith('http://') || uri.startsWith('https://')) &&
         !candidates.any((item) => item.url == uri)) {
-      candidates.add((url: uri, artist: null));
+      candidates.add((url: uri, artist: knownArtist));
     }
     final videoId = track.videoId;
     if (videoId != null && videoId.isNotEmpty) {
       for (final quality in ['maxresdefault', 'hqdefault', 'mqdefault']) {
         final fallback = 'https://i.ytimg.com/vi/$videoId/$quality.jpg';
         if (!candidates.any((item) => item.url == fallback)) {
-          candidates.add((url: fallback, artist: null));
+          candidates.add((url: fallback, artist: knownArtist));
         }
       }
     }
@@ -688,6 +721,7 @@ class DownloadStore extends ChangeNotifier {
     }
     return null;
   }
+
   Future<String?> _saveArtwork(
     String videoId,
     Uint8List bytes,
