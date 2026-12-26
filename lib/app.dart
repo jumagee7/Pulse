@@ -1894,7 +1894,7 @@ class _SettingsScreenState extends State<_SettingsScreen>
           if (!mounted) return;
           final progress = total > 0 ? received / total : 0.0;
           if ((progress - _updateProgress).abs() >= 0.005 || received == total) {
-            setState(() => _updateProgress = progress.clamp(0.0, 1.0));
+            setState(() => _updateProgress = progress.clamp(0.0, 1.0).toDouble());
           }
         },
       );
