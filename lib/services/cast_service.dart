@@ -25,6 +25,8 @@ class PulseCastService {
   PulseAudioHandler? _handler;
   StreamSubscription<dynamic>? _mediaStatusSubscription;
   Timer? _remotePositionTimer;
+  // Prevent a slower earlier selection from overwriting a newer Cast queue.
+  int _queueLoadGeneration = 0;
 
   bool get isConnected => GoogleCastSessionManager.instance.connectionState == GoogleCastConnectState.connected;
 
@@ -96,6 +98,10 @@ class PulseCastService {
     if (tracks.isEmpty || initialIndex < 0 || initialIndex >= tracks.length) {
       throw ArgumentError('A valid casting queue is required.');
     }
+    // A new selection replaces the receiver's entire previous queue. Assign
+    // a generation before asynchronous preparation so rapid selections are
+    // applied in tap order: only the newest request may reach queueLoadItems.
+    final generation = ++_queueLoadGeneration;
     _handler = handler;
     _activeVideoId = null;
     _tracksById
@@ -112,6 +118,7 @@ class PulseCastService {
     final activeMime = activeTrack.videoId != null && !activeTrack.isDownloaded
         ? await handler.youtube.resolveAudioMimeType(activeTrack.videoId!)
         : null;
+    if (generation != _queueLoadGeneration || !isConnected) return;
     final items = tracks.asMap().entries.map((entry) {
       final track = entry.value;
       final ext = (track.downloadPath ?? track.path).toLowerCase();
@@ -173,6 +180,9 @@ class PulseCastService {
       );
     }).toList();
 
+    if (generation != _queueLoadGeneration || !isConnected) return;
+    // queueLoadItems is Cast's queue-replacement operation (not an append):
+    // the receiver discards its previous queue and starts at initialIndex.
     await GoogleCastRemoteMediaClient.instance.queueLoadItems(
       items,
       options: GoogleCastQueueLoadOptions(
@@ -180,6 +190,7 @@ class PulseCastService {
         playPosition: startPosition,
       ),
     );
+    if (generation != _queueLoadGeneration) return;
     _watchRemoteMedia(handler);
     final initialTrack = tracks[initialIndex];
     if (handler.mediaItem.value?.id != initialTrack.id) {
