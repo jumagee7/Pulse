@@ -291,7 +291,7 @@ class _HomeFilterChip extends StatelessWidget {
         showCheckmark: false,
         padding: const EdgeInsets.symmetric(horizontal: 5),
         backgroundColor: pulseSurface,
-        selectedColor: pulseRed.withValues(alpha: 0.16),
+        selectedColor: pulseRed.withValues(alpha: 0.24),
         side: BorderSide(
           color: selected ? pulseRed.withValues(alpha: 0.48) : pulseRaised,
         ),
