@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/track.dart';
 import 'youtube_service.dart';
 import 'mp4_tagger.dart';
+import 'youtube_title_parser.dart';
 
 /// A persisted record of one downloaded track.
 class _DownloadEntry {
@@ -375,18 +376,20 @@ class DownloadStore extends ChangeNotifier {
         );
       }
       final completedAudioFile = audioFile!;
-      final resolvedArtist = artwork?.artist?.trim().isNotEmpty == true
-          ? artwork!.artist!.trim()
-          : _isUsableArtist(track.artist)
-              ? track.artist.trim()
-              : '';
+      final parsedTitle = YoutubeTitleParser.parse(track.title);
+      final parsedArtist = parsedTitle.artist;
+      final resolvedArtist = _isUsableArtist(parsedArtist)
+          ? parsedArtist!
+          : artwork?.artist?.trim().isNotEmpty == true
+              ? artwork!.artist!.trim()
+              : _cleanUploaderArtist(track.artist) ?? '';
       if (completedAudioFile.path.toLowerCase().endsWith('.m4a')) {
         try {
           final sourceBytes = await completedAudioFile.readAsBytes();
           final taggedBytes = Mp4Tagger.embedMetadata(
             sourceBytes,
             artwork: artwork?.bytes,
-            title: track.title,
+            title: parsedTitle.title,
             artist: resolvedArtist,
           );
           if (taggedBytes != null) {
@@ -411,7 +414,7 @@ class DownloadStore extends ChangeNotifier {
           'publishAudio',
           {
             'sourcePath': completedAudioFile.path,
-            'title': track.title,
+            'title': parsedTitle.title,
             'artist': resolvedArtist,
             'videoId': videoId,
             'mimeType': mimeType,
@@ -420,7 +423,7 @@ class DownloadStore extends ChangeNotifier {
       }
 
       _entries[videoId] = _DownloadEntry(
-        title: track.title,
+        title: parsedTitle.title,
         artist: resolvedArtist,
         durationMs: track.durationMs,
         path: audioFile.path,
@@ -577,8 +580,7 @@ class DownloadStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<Directory> _downloadsDirectory() async {
-    final cached = _directory;
+  Future<Directory> _downloadsDirectory() async {    final cached = _directory;
     if (cached != null) return cached;
     final root = await getApplicationDocumentsDirectory();
     final directory = Directory('${root.path}/downloads');
@@ -599,15 +601,25 @@ class DownloadStore extends ChangeNotifier {
     final artist = value?.trim().toLowerCase() ?? '';
     return artist.isNotEmpty &&
         !const {'unknown', 'unknown artist', 'youtube', 'youtube music',
-          'various artists', 'n/a', 'null'}.contains(artist);
+          'various artists', 'n/a', 'null', 'topic'}.contains(artist);
+  }
+
+  String? _cleanUploaderArtist(String value) {
+    var artist = value.trim();
+    if (artist.toLowerCase().endsWith(' - topic')) {
+      artist = artist.substring(0, artist.length - 8).trim();
+    }
+    return _isUsableArtist(artist) ? artist : null;
   }
 
   Future<({Uint8List bytes, String extension, String? artist})?> _downloadArtwork(
     Track track,
   ) async {
     final candidates = <({String url, String? artist})>[];
-    final cleanedTitle = _normalizeTrackText(track.title);
-    final knownArtist = _isUsableArtist(track.artist) ? track.artist.trim() : null;
+    final parsed = YoutubeTitleParser.parse(track.title);
+    final cleanedTitle = _normalizeTrackText(parsed.title);
+    final titleArtist = _cleanUploaderArtist(parsed.artist ?? '');
+    final knownArtist = titleArtist ?? _cleanUploaderArtist(track.artist);
 
     try {
       final term = [cleanedTitle, if (knownArtist != null) knownArtist].join(' ');
