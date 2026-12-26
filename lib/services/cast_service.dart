@@ -476,7 +476,7 @@ class PulseCastService {
     var end = length - 1;
     final range = request.headers.value(HttpHeaders.rangeHeader);
     if (range != null) {
-      final match = RegExp(r'bytes=(\\d*)-(\\d*)').firstMatch(range);
+      final match = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
       if (match == null) {
         response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
         response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
