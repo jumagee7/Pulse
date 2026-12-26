@@ -891,12 +891,20 @@ class _PulseAppShellState extends State<_PulseAppShell>
         break;
       }
     }
-    currentTrack ??= _tracks.where((track) => track.id == currentItem.id).firstOrNull;
+    if (currentTrack == null) {
+      for (final track in _tracks) {
+        if (track.id == currentItem.id) {
+          currentTrack = track;
+          break;
+        }
+      }
+    }
     if (currentTrack == null) {
       _showMessage('This track is not available to cast.');
       return;
     }
 
+    final selectedTrack = currentTrack;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: pulseSurface,
@@ -999,7 +1007,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
                           onTap: () async {
                             try {
                               await GoogleCastSessionManager.instance.startSessionWithDevice(device);
-                              await PulseCastService.instance.castTrack(currentTrack!, widget.handler);
+                              await PulseCastService.instance.castTrack(selectedTrack, widget.handler);
                               if (sheetContext.mounted) Navigator.pop(sheetContext);
                               if (mounted) _showMessage('Casting to ${device.friendlyName}.');
                             } catch (error) {
