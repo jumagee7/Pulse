@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/track.dart';
 
 class LibraryStore {
+  static Future<void> _themeWriteQueue = Future<void>.value();
   static const _favoritesKey = 'pulse.favorites.v1';
   static const _playlistsKey = 'pulse.playlists.v1';
   static const _playbackKey = 'pulse.playback.v1';
@@ -90,14 +91,12 @@ class LibraryStore {
     if (accentIndex < 0 || accentIndex >= ThemePreferences.colorCount) {
       throw ArgumentError.value(accentIndex, 'accentIndex');
     }
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setString(
-      _themeKey,
-      jsonEncode({
-        'accentIndex': accentIndex,
-        'blackBackground': blackBackground,
-      }),
-    );
+    final write = _themeWriteQueue.catchError((_) {}).then((_) async {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(_themeKey, jsonEncode({'accentIndex': accentIndex, 'blackBackground': blackBackground}));
+    });
+    _themeWriteQueue = write;
+    await write;
   }
 
   Future<EqualizerSettings> loadEqualizerSettings() async {
@@ -288,7 +287,7 @@ class EqualizerSettings {
 }
 
 class ThemePreferences {
-  static const colorCount = 20;
+  static const colorCount = 22;
 
   const ThemePreferences({this.accentIndex = 0, this.blackBackground = false});
 
