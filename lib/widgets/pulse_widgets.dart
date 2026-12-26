@@ -43,6 +43,8 @@ const pulseThemeColorNames = <String>[
   'Bronze',
   'Slate Steel',
   'Champagne / Sand',
+  'Purple',
+  'Pink',
 ];
 
 const pulseThemeColors = <Color>[
@@ -66,6 +68,8 @@ const pulseThemeColors = <Color>[
   Color(0xFFA16207),
   Color(0xFF64748B),
   Color(0xFFD6B88C),
+  Color(0xFFA855F7),
+  Color(0xFFEC4899),
 ];
 
 class PulseThemePalette extends ChangeNotifier {
