@@ -674,14 +674,28 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
         _scheduleControlsHide();
       }
     } on PlatformException catch (error) {
+      debugPrint(
+        'Pulse video initialization failed (${widget.video.id}): '
+        '${error.code} ${error.message}',
+      );
       if (mounted) {
         setState(
-          () => _error = error.message ?? 'This video could not be opened.',
+          () => _error =
+              'This video could not be opened. The file may be unavailable '
+              'or use an unsupported format.',
         );
       }
-    } catch (error) {
+    } catch (error, stackTrace) {
+      debugPrint(
+        'Pulse video initialization failed (${widget.video.id}): $error',
+      );
+      debugPrintStack(stackTrace: stackTrace);
       if (mounted) {
-        setState(() => _error = 'This video could not be opened: $error');
+        setState(
+          () => _error =
+              'This video could not be opened. Check that the file is '
+              'accessible and uses a supported format.',
+        );
       }
     }
   }
