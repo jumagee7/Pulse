@@ -88,6 +88,8 @@ class DownloadStore extends ChangeNotifier {
   static List<String> get diagnostics =>
       List<String>.unmodifiable(_diagnosticLog);
 
+  static void clearDiagnostics() => _diagnosticLog.clear();
+
   static void _recordDiagnostic(String message) {
     final line = '${DateTime.now().toIso8601String()} $message';
     _diagnosticLog.add(line);
