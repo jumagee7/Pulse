@@ -349,43 +349,26 @@ class PulseArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final radius = borderRadius ?? size * 0.19;
-    final accentOpacity = 0.2 + (seed.abs() % 4) * 0.04;
+    final accent = Theme.of(context).colorScheme.primary;
+    // Keep missing/failed artwork visually consistent with the active theme:
+    // the monochrome mark is tinted at render time, not baked into the asset.
     final fallback = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
+        color: pulseSurface,
         borderRadius: BorderRadius.circular(radius),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            pulseRed.withValues(alpha: accentOpacity),
-            pulseSurface,
-          ],
-        ),
-        border: Border.all(color: pulseRed.withValues(alpha: 0.22)),
+        border: Border.all(color: accent.withValues(alpha: 0.22)),
       ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Icon(
-            Icons.graphic_eq_rounded,
-            size: size * 0.5,
-            color: pulseRed.withValues(alpha: 0.78),
-          ),
-          Positioned(
-            right: size * 0.1,
-            bottom: size * 0.08,
-            child: Container(
-              width: size * 0.16,
-              height: size * 0.16,
-              decoration: const BoxDecoration(
-                color: pulseText,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-        ],
+      alignment: Alignment.center,
+      padding: EdgeInsets.all(size * 0.19),
+      child: Image.asset(
+        'assets/pulse_monochrome.png',
+        width: size * 0.62,
+        height: size * 0.62,
+        fit: BoxFit.contain,
+        color: accent,
+        colorBlendMode: BlendMode.srcIn,
       ),
     );
     if (artworkUri != null && artworkUri!.startsWith('file://')) {
