@@ -647,8 +647,11 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.video.path))
-      ..addListener(_onVideoChanged);
+    // MediaStore returns content:// URIs for videos. Use the content URI
+    // data source instead of misclassifying them as network URLs.
+    _controller = VideoPlayerController.contentUri(
+      Uri.parse(widget.video.path),
+    )..addListener(_onVideoChanged);
     _initialize();
   }
 
@@ -663,6 +666,9 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
             : widget.initialPosition;
         if (position > Duration.zero) await _controller.seekTo(position);
       }
+      // Start after initialization and any resume seek. The selected
+      // video should play immediately without a second tap.
+      await _controller.play();
       if (mounted) {
         setState(() {});
         _scheduleControlsHide();
@@ -737,6 +743,9 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
     if (index < 0 || nextIndex < 0 || nextIndex >= widget.videos.length) {
       return;
     }
+    // Stop the current decoder before opening the next route so videos
+    // cannot continue playing underneath one another.
+    unawaited(_controller.pause());
     widget.onPlayVideo(widget.videos[nextIndex]);
   }
 
@@ -856,6 +865,17 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                             ),
                           ),
                   ),
+                  if (value.isInitialized && value.isBuffering)
+                    const Center(
+                      child: SizedBox(
+                        width: 46,
+                        height: 46,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3,
+                          valueColor: AlwaysStoppedAnimation<Color>(pulseRed),
+                        ),
+                      ),
+                    ),
                   if (_controlsVisible && value.isInitialized)
                     Positioned.fill(
                       child: Stack(
