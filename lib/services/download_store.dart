@@ -170,7 +170,7 @@ class DownloadStore extends ChangeNotifier {
         Track(
           id: 'yt:${entry.key}',
           title: entry.value.title,
-          artist: entry.value.artist,
+          artist: entry.value.artist.trim().isEmpty ? 'Unknown artist' : entry.value.artist,
           path: entry.value.path,
           durationMs: entry.value.durationMs,
           artworkUri: entry.value.artworkPath != null
@@ -563,34 +563,31 @@ class DownloadStore extends ChangeNotifier {
   Future<({Uint8List bytes, String extension})?> _downloadArtwork(
     Track track,
   ) async {
+    final candidates = <String>[];
     final uri = track.artworkUri;
-    if (uri == null ||
-        !(uri.startsWith('http://') || uri.startsWith('https://'))) {
-      return null;
-    }
-    try {
-      final request = await _http.getUrl(Uri.parse(uri));
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
-        return null;
+    if (uri != null && (uri.startsWith('http://') || uri.startsWith('https://'))) candidates.add(uri);
+    final videoId = track.videoId;
+    if (videoId != null && videoId.isNotEmpty) {
+      for (final quality in ['maxresdefault', 'hqdefault', 'mqdefault']) {
+        final fallback = 'https://i.ytimg.com/vi/$videoId/$quality.jpg';
+        if (!candidates.contains(fallback)) candidates.add(fallback);
       }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response) {
-        builder.add(chunk);
-      }
-      final bytes = builder.toBytes();
-      if (bytes.isEmpty) return null;
-      final isPng =
-          bytes.length > 8 &&
-          bytes[0] == 0x89 &&
-          bytes[1] == 0x50 &&
-          bytes[2] == 0x4E &&
-          bytes[3] == 0x47;
-      return (bytes: bytes, extension: isPng ? 'png' : 'jpg');
-    } catch (_) {
-      return null;
     }
+    for (final candidate in candidates) {
+      try {
+        final request = await _http.getUrl(Uri.parse(candidate));
+        final response = await request.close();
+        if (response.statusCode != HttpStatus.ok) { await response.drain<void>(); continue; }
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response) { builder.add(chunk); if (builder.length > 8 * 1024 * 1024) break; }
+        final bytes = builder.takeBytes();
+        final png = bytes.length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+        final jpeg = bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+        final webp = bytes.length > 12 && String.fromCharCodes(bytes.sublist(0,4)) == 'RIFF' && String.fromCharCodes(bytes.sublist(8,12)) == 'WEBP';
+        if (png || jpeg || webp) return (bytes: bytes, extension: png ? 'png' : webp ? 'webp' : 'jpg');
+      } catch (_) { /* Try the next thumbnail source. */ }
+    }
+    return null;
   }
 
   Future<String?> _saveArtwork(
