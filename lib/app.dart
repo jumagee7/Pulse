@@ -15,6 +15,7 @@ import 'screens/music_screens.dart';
 import 'screens/video_screens.dart';
 import 'services/battery_service.dart';
 import 'services/equalizer_service.dart';
+import 'services/github_updater.dart';
 import 'services/library_store.dart';
 import 'services/lyrics_service.dart';
 import 'services/media_catalog.dart';
@@ -1794,8 +1795,17 @@ class _SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<_SettingsScreen>
     with WidgetsBindingObserver {
+  static const _updaterChannel = MethodChannel('com.pulse/updater');
+  final _updater = GitHubUpdater();
   PermissionStatus? _notificationStatus;
   bool? _batteryUnrestricted;
+  bool? _canInstallPackages;
+  UpdateRelease? _availableUpdate;
+  File? _downloadedUpdate;
+  bool _checkingUpdate = false;
+  bool _downloadingUpdate = false;
+  double _updateProgress = 0;
+  String? _updateMessage;
   late SongDisplayStyle _songDisplayStyle = widget.songDisplayStyle;
 
   @override
@@ -1803,17 +1813,22 @@ class _SettingsScreenState extends State<_SettingsScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refreshPermission();
+    _checkForUpdates();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _updater.close();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshPermission();
+    if (state == AppLifecycleState.resumed) {
+      _refreshPermission();
+      _refreshInstallPermission();
+    }
   }
 
   Future<void> _refreshPermission() async {
@@ -1827,6 +1842,175 @@ class _SettingsScreenState extends State<_SettingsScreen>
       });
     }
   }
+
+  Future<void> _refreshInstallPermission() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final allowed = await _updaterChannel.invokeMethod<bool>('canInstallPackages') ?? false;
+      if (mounted) setState(() => _canInstallPackages = allowed);
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _updateMessage = error.message ?? 'Could not check install permission.');
+    }
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (!Platform.isAndroid || _checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+      _updateMessage = 'Checking GitHub for the latest release…';
+    });
+    try {
+      final release = await _updater.checkForUpdate();
+      final cached = release == null ? null : await _updater.cachedApkFor(release);
+      if (!mounted) return;
+      setState(() {
+        _availableUpdate = release;
+        _downloadedUpdate = cached;
+        _updateMessage = release == null
+            ? 'You are running the latest version.'
+            : 'Pulse ${release.version} (build ${release.buildNumber}) is available.';
+      });
+      await _refreshInstallPermission();
+    } catch (error) {
+      if (mounted) setState(() => _updateMessage = 'Update check failed: $error');
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  Future<void> _downloadUpdate() async {
+    final release = _availableUpdate;
+    if (release == null || _downloadingUpdate) return;
+    setState(() {
+      _downloadingUpdate = true;
+      _updateProgress = 0;
+      _updateMessage = 'Downloading Pulse update…';
+      _downloadedUpdate = null;
+    });
+    try {
+      final file = await _updater.download(
+        release,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          final progress = total > 0 ? received / total : 0.0;
+          if ((progress - _updateProgress).abs() >= 0.005 || received == total) {
+            setState(() => _updateProgress = progress.clamp(0.0, 1.0));
+          }
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloadedUpdate = file;
+        _updateProgress = 1;
+        _updateMessage = 'Download complete. Ready to install.';
+      });
+      await _refreshInstallPermission();
+    } catch (error) {
+      if (mounted) setState(() => _updateMessage = 'Download failed: $error');
+    } finally {
+      if (mounted) setState(() => _downloadingUpdate = false);
+    }
+  }
+
+  Future<void> _installDownloadedUpdate() async {
+    final file = _downloadedUpdate;
+    if (file == null || !await file.exists()) {
+      if (mounted) setState(() => _updateMessage = 'Download the update before installing.');
+      return;
+    }
+    try {
+      final allowed = await _updaterChannel.invokeMethod<bool>('canInstallPackages') ?? false;
+      if (!allowed) {
+        await _updaterChannel.invokeMethod<void>('requestInstallPermission');
+        if (mounted) {
+          setState(() {
+            _canInstallPackages = false;
+            _updateMessage = 'Allow Pulse to install apps in Android settings, return here, then tap Install update.';
+          });
+        }
+        return;
+      }
+      await _updaterChannel.invokeMethod<void>('installApk', {'path': file.path});
+      if (mounted) setState(() => _updateMessage = 'Android package installer opened. Confirm Install to finish updating Pulse.');
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _updateMessage = error.message ?? 'Could not start the installer.');
+    }
+  }
+
+  Widget _updateCard() => Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: pulseSurface,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: pulseRed.withValues(alpha: 0.22)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(color: pulseRaised, borderRadius: BorderRadius.circular(13)),
+              child: Icon(Icons.system_update_alt_rounded, color: pulseRed),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Pulse app update', style: TextStyle(color: pulseText, fontWeight: FontWeight.w800, fontSize: 15)),
+                  Text(
+                    _availableUpdate == null
+                        ? 'Check GitHub for a newer version'
+                        : 'Version ${_availableUpdate!.version} · build ${_availableUpdate!.buildNumber}',
+                    style: const TextStyle(color: pulseMuted, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            if (_checkingUpdate)
+              SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: pulseRed)),
+          ],
+        ),
+        if (_updateMessage != null) ...[
+          const SizedBox(height: 12),
+          Text(_updateMessage!, style: const TextStyle(color: pulseMuted, fontSize: 12, height: 1.4)),
+        ],
+        if (_downloadingUpdate) ...[
+          const SizedBox(height: 12),
+          LinearProgressIndicator(value: _updateProgress, color: pulseRed, backgroundColor: pulseRaised),
+          const SizedBox(height: 5),
+          Text('${(_updateProgress * 100).round()}%', style: const TextStyle(color: pulseMuted, fontSize: 11)),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _checkingUpdate || _downloadingUpdate ? null : _checkForUpdates,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Check'),
+            ),
+            if (_availableUpdate != null && _downloadedUpdate == null)
+              FilledButton.icon(
+                onPressed: _downloadingUpdate ? null : _downloadUpdate,
+                icon: const Icon(Icons.download_rounded, size: 17),
+                label: const Text('Download'),
+              ),
+            if (_downloadedUpdate != null)
+              FilledButton.icon(
+                onPressed: _downloadingUpdate ? null : _installDownloadedUpdate,
+                icon: const Icon(Icons.install_mobile_rounded, size: 17),
+                label: Text(_canInstallPackages == false ? 'Allow & install' : 'Install update'),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Future<void> _allowBackgroundPlayback() async {
     final opened = await BatteryService.requestIgnoreOptimizations();
@@ -1968,6 +2152,9 @@ class _SettingsScreenState extends State<_SettingsScreen>
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
               children: [
+                const _SettingsHeading(title: 'Updates'),
+                _updateCard(),
+                const SizedBox(height: 18),
                 const _SettingsHeading(title: 'Personalization'),
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 4),
