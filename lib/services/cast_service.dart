@@ -19,6 +19,7 @@ class PulseCastService {
   HttpClient? _http;
   String? _host;
   final Map<String, Track> _tracksById = {};
+  final Map<String, VideoTrack> _videosById = {};
   final Map<String, String> _preparedFiles = {};
   PulseAudioHandler? _handler;
   StreamSubscription<dynamic>? _mediaStatusSubscription;
@@ -38,6 +39,43 @@ class PulseCastService {
 
   Future<void> castTrack(Track track, PulseAudioHandler handler) =>
       castQueue([track], 0, handler);
+
+  Future<void> castVideo(VideoTrack video) async {
+    if (!isConnected) throw StateError('Connect to a Cast device first.');
+    await _ensureServer();
+    final host = _host;
+    final server = _server;
+    if (host == null || server == null) {
+      throw StateError('Pulse could not start its local casting bridge.');
+    }
+    _videosById[video.id] = video;
+    final mediaUrl = Uri(
+      scheme: 'http',
+      host: host,
+      port: server.port,
+      path: '/pulse-video',
+      queryParameters: {'id': video.id},
+    );
+    final lower = video.path.toLowerCase();
+    final mime = lower.endsWith('.webm')
+        ? 'video/webm'
+        : lower.endsWith('.mov')
+            ? 'video/quicktime'
+            : 'video/mp4';
+    await GoogleCastRemoteMediaClient.instance.loadMedia(
+      GoogleCastMediaInformation(
+        contentId: video.id,
+        contentUrl: mediaUrl,
+        streamType: CastMediaStreamType.buffered,
+        contentType: mime,
+        duration: video.durationMs > 0
+            ? Duration(milliseconds: video.durationMs)
+            : null,
+        metadata: GoogleCastMovieMediaMetadata(title: video.title),
+      ),
+      autoPlay: true,
+    );
+  }
 
   Future<void> castQueue(
     List<Track> tracks,
@@ -306,7 +344,12 @@ class PulseCastService {
     try {
       final trackId = request.uri.queryParameters['id'];
       final track = trackId == null ? null : _tracksById[trackId];
+      final video = trackId == null ? null : _videosById[trackId];
       final handler = _handler;
+      if (request.uri.path == '/pulse-video' && video != null) {
+        await _serveVideo(response, request, video);
+        return;
+      }
       if (track == null || handler == null) {
         response.statusCode = HttpStatus.notFound;
         await response.close();
@@ -406,6 +449,61 @@ class PulseCastService {
         await response.close();
       } catch (_) {}
     }
+  }
+
+
+  Future<void> _serveVideo(
+    HttpResponse response,
+    HttpRequest request,
+    VideoTrack video,
+  ) async {
+    final raw = video.path;
+    final uri = Uri.tryParse(raw);
+    final path = uri?.scheme == 'content'
+        ? (_preparedFiles['video:$raw'] ??= await const MethodChannel('com.pulse/media')
+            .invokeMethod<String>('copyForCast', {'uri': raw}) ?? '')
+        : uri?.scheme == 'file'
+            ? uri!.toFilePath()
+            : raw;
+    final file = File(path);
+    if (path.isEmpty || !await file.exists()) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+    final length = await file.length();
+    var start = 0;
+    var end = length - 1;
+    final range = request.headers.value(HttpHeaders.rangeHeader);
+    if (range != null) {
+      final match = RegExp(r'bytes=(\\d*)-(\\d*)').firstMatch(range);
+      if (match == null) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+        await response.close();
+        return;
+      }
+      if (match[1]!.isNotEmpty) start = int.parse(match[1]!);
+      if (match[2]!.isNotEmpty) end = int.parse(match[2]!);
+      if (start >= length || end < start) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+        await response.close();
+        return;
+      }
+      end = end.clamp(0, length - 1);
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$length');
+    }
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    response.headers.contentLength = end - start + 1;
+    final lower = path.toLowerCase();
+    response.headers.contentType = ContentType.parse(
+      lower.endsWith('.webm') ? 'video/webm' :
+      lower.endsWith('.mov') ? 'video/quicktime' : 'video/mp4',
+    );
+    await response.addStream(file.openRead(start, end + 1));
+    await response.close();
   }
 
   Future<void> _serveArtwork(HttpResponse response, Track track) async {
