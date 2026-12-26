@@ -5,6 +5,10 @@ import android.app.RecoverableSecurityException
 import android.content.ClipData
 import android.content.Intent
 import android.content.IntentSender
+import android.content.ContentValues
+import android.os.Environment
+import android.media.MediaScannerConnection
+import java.io.File
 import android.media.audiofx.Equalizer
 import android.media.RingtoneManager
 import android.net.Uri
@@ -31,6 +35,15 @@ class MainActivity : AudioServiceActivity() {
                 try {
                     when (call.method) {
                         "androidSdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
+                        "publishAudio" -> {
+                            val sourcePath = call.argument<String>("sourcePath")
+                                ?: error("A source audio path is required.")
+                            val title = call.argument<String>("title") ?: "Unknown title"
+                            val artist = call.argument<String>("artist") ?: "Unknown artist"
+                            val videoId = call.argument<String>("videoId") ?: System.currentTimeMillis().toString()
+                            val mimeType = call.argument<String>("mimeType") ?: "audio/mp4"
+                            result.success(publishAudio(sourcePath, title, artist, videoId, mimeType))
+                        }
                         "isIgnoringBatteryOptimizations" ->
                             result.success(isIgnoringBatteryOptimizations())
                         "requestIgnoreBatteryOptimizations" ->
@@ -224,6 +237,63 @@ class MainActivity : AudioServiceActivity() {
                 )
             }
         }
+    }
+
+
+    private fun publishAudio(
+        sourcePath: String,
+        title: String,
+        artist: String,
+        videoId: String,
+        mimeType: String,
+    ): String {
+        val source = File(sourcePath)
+        require(source.isFile && source.length() > 0) { "Downloaded audio file is missing or empty." }
+        val safeTitle = title.replace(Regex("[\\\\/:*?\\"<>|]"), "_").trim().ifBlank { "Unknown title" }
+        val safeArtist = artist.replace(Regex("[\\\\/:*?\\"<>|]"), "_").trim().ifBlank { "Unknown artist" }
+        val extension = if (mimeType.contains("webm", ignoreCase = true)) "webm" else "m4a"
+        val displayName = "$safeTitle - $safeArtist [$videoId].$extension"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Audio.Media.TITLE, title)
+                put(MediaStore.Audio.Media.ARTIST, artist)
+                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Pulse")
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Android could not create the shared music file.")
+            try {
+                contentResolver.openOutputStream(uri, "w")?.use { output ->
+                    source.inputStream().use { input -> input.copyTo(output) }
+                } ?: error("Android could not open the shared music file.")
+                val published = ContentValues().apply {
+                    put(MediaStore.Audio.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, published, null, null)
+                return uri.toString()
+            } catch (error: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw error
+            }
+        }
+
+        val musicDirectory = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+            "Pulse",
+        )
+        if (!musicDirectory.exists() && !musicDirectory.mkdirs()) {
+            error("Could not create the Music/Pulse folder.")
+        }
+        val destination = File(musicDirectory, displayName)
+        source.inputStream().use { input ->
+            destination.outputStream().use { output -> input.copyTo(output) }
+        }
+        MediaScannerConnection.scanFile(this, arrayOf(destination.absolutePath), arrayOf(mimeType), null)
+        return destination.absolutePath
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean =
