@@ -771,6 +771,7 @@ class LibraryScreen extends StatefulWidget {
     this.showDownloads = false,
     this.downloads = const [],
     this.downloadStore,
+    this.onRefresh,
     required this.onToggleLiked,
     required this.onPlay,
     required this.onCreatePlaylist,
@@ -794,6 +795,7 @@ class LibraryScreen extends StatefulWidget {
   final bool showDownloads;
   final List<Track> downloads;
   final DownloadStore? downloadStore;
+  final Future<void> Function()? onRefresh;
   final VoidCallback onToggleLiked;
   final PlayTrack onPlay;
   final VoidCallback onCreatePlaylist;
@@ -890,14 +892,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
           Expanded(
-            child: ListView(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                0,
-                20,
-                widget.bottomContentInset,
-              ),
-              children: [
+            child: RefreshIndicator(
+              onRefresh: widget.onRefresh ?? () async {},
+              color: pulseRed,
+              backgroundColor: pulseCard,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  0,
+                  20,
+                  widget.bottomContentInset,
+                ),
+                children: [
                 if (widget.showPlaylistsOnly) ...[
                   if (widget.playlists.isEmpty)
                     _CollectionCard(
@@ -948,7 +955,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           widget.isPlaying &&
                           widget.currentTrackId == visibleTracks[index].id,
                     ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
