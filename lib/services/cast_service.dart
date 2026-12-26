@@ -20,6 +20,7 @@ class PulseCastService {
   String? _host;
   final Map<String, Track> _tracksById = {};
   final Map<String, VideoTrack> _videosById = {};
+  String? _activeVideoId;
   final Map<String, String> _preparedFiles = {};
   PulseAudioHandler? _handler;
   StreamSubscription<dynamic>? _mediaStatusSubscription;
@@ -40,8 +41,11 @@ class PulseCastService {
   Future<void> castTrack(Track track, PulseAudioHandler handler) =>
       castQueue([track], 0, handler);
 
-  Future<void> castVideo(VideoTrack video) async {
+  Future<void> castVideo(VideoTrack video, PulseAudioHandler handler) async {
     if (!isConnected) throw StateError('Connect to a Cast device first.');
+    _handler = handler;
+    _activeVideoId = video.id;
+    _tracksById.clear();
     await _ensureServer();
     final host = _host;
     final server = _server;
@@ -75,6 +79,12 @@ class PulseCastService {
       ),
       autoPlay: true,
     );
+    handler.mediaItem.add(MediaItem(
+      id: video.id,
+      title: video.title,
+      duration: video.durationMs > 0 ? Duration(milliseconds: video.durationMs) : null,
+    ));
+    _watchRemoteMedia(handler);
   }
 
   Future<void> castQueue(
@@ -87,6 +97,7 @@ class PulseCastService {
       throw ArgumentError('A valid casting queue is required.');
     }
     _handler = handler;
+    _activeVideoId = null;
     _tracksById
       ..clear()
       ..addEntries(tracks.map((track) => MapEntry(track.id, track)));
@@ -226,6 +237,11 @@ class PulseCastService {
     // A connected receiver may not have received a queue yet. In that case,
     // Play should hand the phone's current queue to the receiver, not issue a
     // play command against an empty Cast session.
+    if (_activeVideoId != null && remoteId == _activeVideoId) {
+      await GoogleCastRemoteMediaClient.instance.play();
+      handler.publishCastPlaybackState(playing: true, position: GoogleCastRemoteMediaClient.instance.playerPosition);
+      return;
+    }
     if (_tracksById.isEmpty || remoteId == null) {
       final tracks = handler.queuedTracks;
       final index = handler.currentIndex ?? 0;
@@ -270,7 +286,7 @@ class PulseCastService {
     }
     final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
         ?.mediaInformation?.contentId;
-    if (remoteId == null || _tracksById.isEmpty) {
+    if (remoteId == null) {
       await playOnCast(handler);
       return;
     }
@@ -569,11 +585,12 @@ class PulseCastService {
 
   Future<void> disconnect() async {
     final handler = _handler;
+    final wasVideo = _activeVideoId != null;
     final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
     final remoteContentId = GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId;
     final wasConnected = isConnected;
     await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-    if (wasConnected && handler != null) {
+    if (wasConnected && handler != null && !wasVideo) {
       final index = remoteContentId == null ? -1 : handler.queuedTracks.indexWhere((track) => track.id == remoteContentId);
       if (index >= 0) {
         await handler.player.seek(remotePosition, index: index);
@@ -587,6 +604,7 @@ class PulseCastService {
     _remotePositionTimer?.cancel();
     _remotePositionTimer = null;
     _tracksById.clear();
+    _activeVideoId = null;
     _handler = null;
   }
 
