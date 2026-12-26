@@ -1055,11 +1055,20 @@ class NowPlayingScreen extends StatelessWidget {
                               size: 29,
                             ),
                           ),
-                          trailing: IconButton(
-                            tooltip: 'Cast',
-                            onPressed: onCast,
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.cast, color: pulseMuted),
+                          trailing: StreamBuilder<dynamic>(
+                            stream: GoogleCastSessionManager.instance.currentSessionStream,
+                            builder: (context, sessionSnapshot) {
+                              final connected = PulseCastService.instance.isConnected;
+                              return IconButton(
+                                tooltip: connected ? 'Casting' : 'Cast',
+                                onPressed: onCast,
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(
+                                  connected ? Icons.cast_connected : Icons.cast,
+                                  color: connected ? pulseRed : pulseMuted,
+                                ),
+                              );
+                            },
                           ),
                         ),
                         Expanded(
