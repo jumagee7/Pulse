@@ -43,7 +43,7 @@ class PulseApp extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           _PulseAppShell(handler: handler),
-          const _PulseAnimatedSplash(),
+          const PulseAnimatedSplash(),
         ],
       ),
     ),
