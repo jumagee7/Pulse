@@ -28,7 +28,7 @@ class MainActivity : AudioServiceActivity() {
     private var pendingSystemSoundResult: MethodChannel.Result? = null
     private var pendingSystemSoundUri: Uri? = null
     private var pendingSystemSoundType: Int? = null
-    private val artworkExecutor = Executors.newFixedThreadPool(2)
+    private val artworkExecutor = Executors.newFixedThreadPool(4)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
