@@ -41,8 +41,9 @@ class PulseCastService {
   Future<void> castQueue(
     List<Track> tracks,
     int initialIndex,
-    PulseAudioHandler handler,
-  ) async {
+    PulseAudioHandler handler, {
+    Duration startPosition = Duration.zero,
+  }) async {
     if (tracks.isEmpty || initialIndex < 0 || initialIndex >= tracks.length) {
       throw ArgumentError('A valid casting queue is required.');
     }
@@ -126,7 +127,7 @@ class PulseCastService {
       items,
       options: GoogleCastQueueLoadOptions(
         startIndex: initialIndex,
-        playPosition: handler.player.position,
+        playPosition: startPosition,
       ),
     );
     _watchRemoteMedia(handler);
@@ -134,7 +135,9 @@ class PulseCastService {
     if (handler.mediaItem.value?.id != initialTrack.id) {
       handler.mediaItem.add(initialTrack.toMediaItem());
     }
-    await handler.pause();
+    // Keep the phone's decoder paused without routing this pause back to
+    // the Cast receiver. The receiver owns playback for the active session.
+    await handler.player.pause();
   }
 
   void _watchRemoteMedia(PulseAudioHandler handler) {
