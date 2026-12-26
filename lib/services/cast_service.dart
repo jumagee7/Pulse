@@ -17,6 +17,7 @@ class PulseCastService {
   HttpClient? _http;
   String? _host;
   Track? _activeTrack;
+  String _activeMime = 'audio/mpeg';
   PulseAudioHandler? _handler;
 
   Future<void> initialize() async {
@@ -41,7 +42,7 @@ class PulseCastService {
     }
 
     final ext = (track.downloadPath ?? track.path).toLowerCase();
-    final mime = track.videoId != null
+    final mime = track.videoId != null && !track.isDownloaded
         ? 'audio/mp4'
         : ext.endsWith('.m4a') || ext.endsWith('.mp4')
             ? 'audio/mp4'
@@ -52,6 +53,7 @@ class PulseCastService {
                     : ext.endsWith('.wav')
                         ? 'audio/wav'
                         : 'audio/mpeg';
+    _activeMime = mime;
     final artwork = Uri.tryParse(track.artworkUri ?? '');
     final images = artwork != null &&
             (artwork.scheme == 'https' || artwork.scheme == 'http')
@@ -76,6 +78,7 @@ class PulseCastService {
       autoPlay: true,
       playPosition: handler.player.position,
     );
+    await handler.pause();
   }
 
   Future<void> _ensureServer() async {
@@ -109,7 +112,7 @@ class PulseCastService {
       }
 
       final range = request.headers.value(HttpHeaders.rangeHeader);
-      if (track.videoId != null) {
+      if (track.videoId != null && !track.isDownloaded) {
         final source = await handler.youtube.resolveAudioUri(track.videoId!);
         final upstreamRequest = await _http!.getUrl(source);
         upstreamRequest.headers.set(
@@ -164,7 +167,7 @@ class PulseCastService {
       }
       response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       response.headers.contentLength = end - start + 1;
-      response.headers.contentType = ContentType.binary;
+      response.headers.contentType = ContentType.parse(_activeMime);
       await response.addStream(file.openRead(start, end + 1));
       await response.close();
     } catch (_) {
