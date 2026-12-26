@@ -151,8 +151,24 @@ class PulseCastService {
     });
   }
   /// Starts or resumes playback on the currently connected receiver.
-  Future<void> playOnCast() async {
+  Future<void> playOnCast(PulseAudioHandler handler) async {
     if (!isConnected) return;
+    final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
+        ?.mediaInformation?.contentId;
+    // A connected receiver may not have received a queue yet. In that case,
+    // Play should hand the phone's current queue to the receiver, not issue a
+    // play command against an empty Cast session.
+    if (_tracksById.isEmpty || remoteId == null) {
+      final tracks = handler.queuedTracks;
+      final index = handler.currentIndex ?? 0;
+      if (tracks.isNotEmpty && index >= 0 && index < tracks.length) {
+        await castQueue(
+          tracks, index, handler,
+          startPosition: handler.player.position,
+        );
+      }
+      return;
+    }
     await GoogleCastRemoteMediaClient.instance.play();
   }
 
@@ -174,6 +190,12 @@ class PulseCastService {
   Future<void> togglePlayback(PulseAudioHandler handler) async {
     if (!isConnected) {
       await handler.toggle();
+      return;
+    }
+    final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
+        ?.mediaInformation?.contentId;
+    if (remoteId == null || _tracksById.isEmpty) {
+      await playOnCast(handler);
       return;
     }
     final state = GoogleCastRemoteMediaClient.instance.mediaStatus?.playerState;
