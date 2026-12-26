@@ -201,6 +201,7 @@ class DownloadStore extends ChangeNotifier {
     notifyListeners();
 
     String? artworkPath;
+    final artworkFuture = _downloadArtwork(track);
     File? partialFile;
     File? audioFile;
     try {
@@ -263,17 +264,22 @@ class DownloadStore extends ChangeNotifier {
             mode: offset > 0 ? FileMode.append : FileMode.write,
           );
           var bytesSinceNotify = 0;
+          var bytesSinceProgress = 0;
           await for (final chunk in response.stream) {
             sink.add(chunk);
             offset += chunk.length;
             bytesSinceNotify += chunk.length;
+            bytesSinceProgress += chunk.length;
             _receivedBytes[videoId] = offset;
             final total = _totalBytes[videoId];
             _progress[videoId] = total != null && total > 0
                 ? (offset / total).clamp(0.0, 1.0)
                 : 0;
-            onProgress?.call(_progress[videoId]!);
-            if (bytesSinceNotify >= 256 * 1024) {
+            if (bytesSinceProgress >= 1024 * 1024) {
+              bytesSinceProgress = 0;
+              onProgress?.call(_progress[videoId]!);
+            }
+            if (bytesSinceNotify >= 1024 * 1024) {
               bytesSinceNotify = 0;
               notifyListeners();
             }
@@ -332,7 +338,7 @@ class DownloadStore extends ChangeNotifier {
       partialFile = null;
 
       // Artwork is optional and deliberately happens after audio is safe.
-      final artwork = await _downloadArtwork(track);
+      final artwork = await artworkFuture;
       if (artwork != null) {
         artworkPath = await _saveArtwork(
           videoId,
