@@ -94,6 +94,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
   Uint8List? _widgetArtwork;
   int _widgetArtworkGeneration = 0;
   bool _widgetArtworkNeedsUpdate = true;
+  int _lastIndexedDownloadCount = -1;
   final List<String> _diagnosticsEvents = [];
 
   @override
@@ -102,6 +103,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
     WidgetsBinding.instance.addObserver(this);
     pulseThemePalette.addListener(_onWidgetThemeChanged);
     widget.handler.setQueueExtender(_extendOnlineQueue);
+    _lastIndexedDownloadCount = widget.handler.downloads.downloadedTracks().length;
+    widget.handler.downloads.addListener(_onDownloadsChanged);
     _mediaItemSubscription = widget.handler.mediaItem.listen((item) {
       _widgetMediaItem = item;
       _lastWidgetPositionSecond = -1;
@@ -160,6 +163,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     unawaited(_persistPlaybackSnapshot());
     WidgetsBinding.instance.removeObserver(this);
     widget.handler.setQueueExtender(null);
+    widget.handler.downloads.removeListener(_onDownloadsChanged);
     pulseThemePalette.removeListener(_onWidgetThemeChanged);
     unawaited(_mediaItemSubscription?.cancel());
     unawaited(_playbackStateSubscription?.cancel());
@@ -169,6 +173,17 @@ class _PulseAppShellState extends State<_PulseAppShell>
     unawaited(_loopModeSubscription?.cancel());
     _lyricsService.close();
     super.dispose();
+  }
+
+  void _onDownloadsChanged() {
+    final count = widget.handler.downloads.downloadedTracks().length;
+    if (_lastIndexedDownloadCount < 0) {
+      _lastIndexedDownloadCount = count;
+      return;
+    }
+    if (count == _lastIndexedDownloadCount) return;
+    _lastIndexedDownloadCount = count;
+    if (mounted) unawaited(_scanMedia());
   }
 
   void _onWidgetThemeChanged() => unawaited(_updateHomeWidget());
@@ -1460,6 +1475,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
           showDownloads: _showDownloadsOnly,
           downloads: widget.handler.downloads.downloadedTracks(),
           downloadStore: widget.handler.downloads,
+          onRefresh: _scanMedia,
           onToggleLiked: _toggleLikedFilter,
           onPlay: _playTrack,
           onCreatePlaylist: _createPlaylist,
