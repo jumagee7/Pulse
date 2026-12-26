@@ -854,7 +854,10 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   void _scheduleControlsHide() {
     _hideControlsTimer?.cancel();
     _hideControlsTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && _controller.value.isPlaying) {
+      final remotePlaying = _castActive &&
+          GoogleCastRemoteMediaClient.instance.mediaStatus?.playerState ==
+              CastMediaPlayerState.playing;
+      if (mounted && (_controller.value.isPlaying || remotePlaying)) {
         setState(() => _controlsVisible = false);
       }
     });
