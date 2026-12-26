@@ -223,6 +223,28 @@ class DownloadStore extends ChangeNotifier {
 
       var offset = partialFile == null ? 0 : await partialFile.length();
       _receivedBytes[videoId] = offset;
+      var chunked = false;
+      try {
+        chunked = await _downloadInChunks(
+          videoId: videoId,
+          partialFile: partialFile ?? File('${directory.path}/$videoId.chunked.part'),
+          resumeOffset: offset,
+          onProgress: onProgress,
+        );
+        if (chunked) {
+          partialFile ??= File('${directory.path}/$videoId.chunked.part');
+          extension = 'm4a';
+        }
+      } on UnsupportedError {
+        chunked = false;
+      }
+      if (chunked) {
+        final resolvedExtension = 'm4a';
+        audioFile = File('${directory.path}/$videoId.$resolvedExtension');
+        if (await audioFile.exists()) await audioFile.delete();
+        await partialFile!.rename(audioFile.path);
+        partialFile = null;
+      } else {
       var response = await youtube.openAudioStream(
         videoId,
         offset > 0 ? offset : null,
@@ -337,6 +359,8 @@ class DownloadStore extends ChangeNotifier {
       await partialFile.rename(audioFile.path);
       partialFile = null;
 
+      }
+
       // Artwork is optional and deliberately happens after audio is safe.
       final artwork = await artworkFuture;
       if (artwork != null) {
@@ -380,6 +404,98 @@ class DownloadStore extends ChangeNotifier {
       _totalBytes.remove(videoId);
       notifyListeners();
     }
+  }
+
+  Future<bool> _downloadInChunks({
+    required String videoId,
+    required File partialFile,
+    required int resumeOffset,
+    required void Function(double)? onProgress,
+  }) async {
+    const chunkSize = 2 * 1024 * 1024;
+    const concurrency = 3;
+
+    StreamAudioResponse probe;
+    try {
+      probe = await youtube.openDownloadRange(videoId, resumeOffset, resumeOffset);
+    } on UnsupportedError {
+      return false;
+    }
+    final total = probe.sourceLength;
+    await probe.stream.drain<void>();
+    if (total == null || total <= resumeOffset) return false;
+    _totalBytes[videoId] = total;
+
+    final ranges = <(int, int)>[];
+    for (var start = resumeOffset; start < total; start += chunkSize) {
+      ranges.add((start, (start + chunkSize - 1).clamp(0, total - 1)));
+    }
+    var nextRange = 0;
+    var completedBytes = resumeOffset;
+    final progressLock = Object();
+
+    Future<void> worker() async {
+      while (true) {
+        final rangeIndex = nextRange++;
+        if (rangeIndex >= ranges.length) return;
+        final (start, end) = ranges[rangeIndex];
+        final expected = end - start + 1;
+        var succeeded = false;
+        Object? lastError;
+        for (var attempt = 0; attempt < 3 && !succeeded; attempt++) {
+          RandomAccessFile? file;
+          try {
+            final response = await youtube.openDownloadRange(videoId, start, end);
+            if (response.offset != start || response.contentLength != expected) {
+              await response.stream.drain<void>();
+              throw HttpException('Invalid chunk length for bytes $start-$end.');
+            }
+            file = await partialFile.open(mode: FileMode.writeOnly);
+            await file.setPosition(start);
+            var received = 0;
+            await for (final data in response.stream) {
+              received += data.length;
+              if (received > expected) {
+                throw HttpException('Chunk exceeded requested byte range.');
+              }
+              await file.writeFrom(data);
+            }
+            await file.flush();
+            await file.close();
+            file = null;
+            if (received != expected) {
+              throw HttpException('Incomplete chunk: received $received of $expected bytes.');
+            }
+            succeeded = true;
+            completedBytes += received;
+            _receivedBytes[videoId] = completedBytes;
+            _progress[videoId] = (completedBytes / total).clamp(0.0, 1.0);
+            onProgress?.call(_progress[videoId]!);
+            notifyListeners();
+          } catch (error) {
+            lastError = error;
+            await file?.close();
+            if (attempt < 2) {
+              await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+            }
+          }
+        }
+        if (!succeeded) {
+          throw HttpException('Could not download bytes $start-$end: $lastError');
+        }
+      }
+    }
+
+    await Future.wait(List.generate(
+      concurrency < ranges.length ? concurrency : ranges.length,
+      (_) => worker(),
+    ));
+    if (await partialFile.length() != total) {
+      throw HttpException('Chunked download size verification failed.');
+    }
+    _receivedBytes[videoId] = total;
+    _progress[videoId] = 1;
+    return true;
   }
 
   /// Deletes the downloaded file(s) and index entry for [videoId].
