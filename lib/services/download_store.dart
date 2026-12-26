@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -359,6 +360,24 @@ class DownloadStore extends ChangeNotifier {
       if (await audioFile.exists()) await audioFile.delete();
       await partialFile.rename(audioFile.path);
       partialFile = null;
+
+      // Keep Pulse's verified local copy for reliable offline playback, and
+      // publish a second copy through MediaStore so every music app can see it.
+      if (Platform.isAndroid) {
+        final mimeType = audioFile.path.endsWith('.webm')
+            ? 'audio/webm'
+            : 'audio/mp4';
+        await const MethodChannel('com.pulse/media').invokeMethod<String>(
+          'publishAudio',
+          {
+            'sourcePath': audioFile.path,
+            'title': track.title,
+            'artist': track.artist,
+            'videoId': videoId,
+            'mimeType': mimeType,
+          },
+        );
+      }
 
       }
 
