@@ -747,6 +747,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         builder: (_) => LocalVideoPlayerScreen(
           video: video,
           videos: _videos,
+          handler: widget.handler,
           onPlayVideo: _playVideo,
           initialPosition: initialPosition,
           onPositionChanged: (position) =>
