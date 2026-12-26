@@ -978,6 +978,10 @@ class NowPlayingScreen extends StatelessWidget {
     required this.onQueue,
     required this.onCollapse,
     required this.onCast,
+    required this.onTogglePlayback,
+    required this.onSeek,
+    required this.onSkipNext,
+    required this.onSkipPrevious,
     required this.lyricsService,
   });
 
@@ -989,6 +993,10 @@ class NowPlayingScreen extends StatelessWidget {
   final VoidCallback onQueue;
   final VoidCallback onCollapse;
   final VoidCallback onCast;
+  final VoidCallback onTogglePlayback;
+  final ValueChanged<Duration> onSeek;
+  final VoidCallback onSkipNext;
+  final VoidCallback onSkipPrevious;
   final LyricsService lyricsService;
 
   @override
@@ -1131,7 +1139,7 @@ class NowPlayingScreen extends StatelessWidget {
                                 PulseSeekBar(
                                   duration: duration,
                                   position: position,
-                                  onSeek: handler.seek,
+                                  onSeek: onSeek,
                                 ),
                                 Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -1193,7 +1201,7 @@ class NowPlayingScreen extends StatelessWidget {
                               IconButton(
                                 tooltip: 'Previous track',
                                 visualDensity: VisualDensity.compact,
-                                onPressed: handler.skipToPrevious,
+                                onPressed: onSkipPrevious,
                                 icon: const Icon(
                                   Icons.skip_previous_rounded,
                                   color: pulseText,
@@ -1204,7 +1212,7 @@ class NowPlayingScreen extends StatelessWidget {
                                 width: controlSize,
                                 height: controlSize,
                                 child: FilledButton(
-                                  onPressed: handler.toggle,
+                                  onPressed: onTogglePlayback,
                                   style: FilledButton.styleFrom(
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(16),
@@ -1228,7 +1236,7 @@ class NowPlayingScreen extends StatelessWidget {
                               IconButton(
                                 tooltip: 'Next track',
                                 visualDensity: VisualDensity.compact,
-                                onPressed: handler.skipToNext,
+                                onPressed: onSkipNext,
                                 icon: const Icon(
                                   Icons.skip_next_rounded,
                                   color: pulseText,
