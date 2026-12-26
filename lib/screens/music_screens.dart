@@ -278,21 +278,24 @@ class _HomeFilterChip extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.transparent,
-    child: ChoiceChip(
-      label: Text(label),
-      selected: selected,
-      onSelected: selected ? null : (_) => onTap?.call(),
-      showCheckmark: false,
-      padding: const EdgeInsets.symmetric(horizontal: 5),
-      backgroundColor: pulseSurface,
-      selectedColor: pulseRed,
-      side: BorderSide(color: selected ? pulseRed : pulseRaised),
-      labelStyle: TextStyle(
-        color: selected ? Colors.white : pulseMuted,
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pulseThemePalette,
+    builder: (context, _) => Material(
+      color: Colors.transparent,
+      child: ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: selected ? null : (_) => onTap?.call(),
+        showCheckmark: false,
+        padding: const EdgeInsets.symmetric(horizontal: 5),
+        backgroundColor: pulseSurface,
+        selectedColor: pulseRed,
+        side: BorderSide(color: selected ? pulseRed : pulseRaised),
+        labelStyle: TextStyle(
+          color: selected ? Colors.white : pulseMuted,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
   );
