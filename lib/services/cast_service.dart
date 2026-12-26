@@ -144,10 +144,18 @@ class PulseCastService {
     _mediaStatusSubscription?.cancel();
     _mediaStatusSubscription = GoogleCastRemoteMediaClient.instance.mediaStatusStream.listen((status) {
       final contentId = status?.mediaInformation?.contentId;
-      if (contentId == null) return;
-      final track = _tracksById[contentId];
-      if (track == null || handler.mediaItem.value?.id == track.id) return;
-      unawaited(handler.publishTrackMetadata(track));
+      final track = contentId == null ? null : _tracksById[contentId];
+      if (track != null && handler.mediaItem.value?.id != track.id) {
+        unawaited(handler.publishTrackMetadata(track));
+      }
+      final index = contentId == null
+          ? null
+          : handler.queuedTracks.indexWhere((item) => item.id == contentId);
+      handler.publishCastPlaybackState(
+        playing: status?.playerState == CastMediaPlayerState.playing,
+        position: GoogleCastRemoteMediaClient.instance.playerPosition,
+        queueIndex: index != null && index >= 0 ? index : null,
+      );
     });
   }
   /// Starts or resumes playback on the currently connected receiver.
@@ -170,12 +178,20 @@ class PulseCastService {
       return;
     }
     await GoogleCastRemoteMediaClient.instance.play();
+    handler.publishCastPlaybackState(
+      playing: true,
+      position: GoogleCastRemoteMediaClient.instance.playerPosition,
+    );
   }
 
   /// Pauses the receiver without touching the phone's already-paused decoder.
   Future<void> pauseOnCast() async {
     if (!isConnected) return;
     await GoogleCastRemoteMediaClient.instance.pause();
+    _handler?.publishCastPlaybackState(
+      playing: false,
+      position: GoogleCastRemoteMediaClient.instance.playerPosition,
+    );
   }
 
   /// Seeks the active receiver. Kept separate from the local player seek so
@@ -200,9 +216,9 @@ class PulseCastService {
     }
     final state = GoogleCastRemoteMediaClient.instance.mediaStatus?.playerState;
     if (state == CastMediaPlayerState.playing) {
-      await GoogleCastRemoteMediaClient.instance.pause();
+      await pauseOnCast();
     } else {
-      await GoogleCastRemoteMediaClient.instance.play();
+      await playOnCast(handler);
     }
   }
 
