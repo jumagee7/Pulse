@@ -418,6 +418,9 @@ class DownloadStore extends ChangeNotifier {
             artwork: artwork?.bytes,
             title: parsedTitle.title,
             artist: resolvedArtist,
+            onDiagnostic: (message) => _recordDiagnostic(
+              '[PulseDownload][$videoId] $message',
+            ),
           );
           if (taggedBytes != null) {
             await completedAudioFile.writeAsBytes(taggedBytes, flush: true);
