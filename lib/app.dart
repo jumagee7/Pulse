@@ -2492,13 +2492,16 @@ class _SettingsIcon extends StatelessWidget {
   final IconData icon;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: 42,
-    height: 42,
-    decoration: BoxDecoration(
-      color: pulseRaised,
-      borderRadius: BorderRadius.circular(13),
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pulseThemePalette,
+    builder: (context, _) => Container(
+      width: 42,
+      height: 42,
+      decoration: BoxDecoration(
+        color: pulseRaised,
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Icon(icon, color: pulseRed),
     ),
-    child: Icon(icon, color: pulseRed),
   );
 }
