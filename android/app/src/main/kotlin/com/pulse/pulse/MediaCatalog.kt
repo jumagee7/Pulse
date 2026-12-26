@@ -50,13 +50,14 @@ object MediaCatalog {
                 ?.let { return it }
             return null
         }
+        // Prefer the artwork embedded in this exact audio file. MediaStore's
+        // album-art URI is album-scoped and can be stale or incorrectly shared
+        // between tracks after tags/library changes. Use it only as fallback.
+        embeddedArtwork(context, mediaUri)?.let { scaledArtwork(it) }
+            ?.let { return it }
         albumArtBytes(context, artworkUri)?.let { scaledArtwork(it) }
             ?.let { return it }
-        if (!preferExactArtwork) {
-            thumbnailArtwork(context, mediaUri)?.let { return it }
-            embeddedArtwork(context, mediaUri)?.let { scaledArtwork(it) }
-                ?.let { return it }
-        }
+        thumbnailArtwork(context, mediaUri)?.let { return it }
         return null
     }
 
