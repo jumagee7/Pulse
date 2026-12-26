@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:video_player/video_player.dart' hide VideoTrack;
 
 import '../models/track.dart';
 import '../services/library_store.dart';
+import '../services/cast_service.dart';
 import '../widgets/pulse_widgets.dart';
 
 enum VideoSortOption {
@@ -643,6 +645,9 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   double _lastVolume = 1;
   double _playbackSpeed = 1;
   int _lastProgressBucket = -1;
+  bool _castActive = false;
+  Duration _castPosition = Duration.zero;
+  Timer? _castPositionTimer;
 
   @override
   void initState() {
@@ -653,6 +658,140 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
       Uri.parse(widget.video.path),
     )..addListener(_onVideoChanged);
     _initialize();
+  }
+
+
+  Future<void> _showCastDevices() async {
+    await GoogleCastDiscoveryManager.instance.startDiscovery();
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: pulseSurface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (sheetContext) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.cast_rounded, color: pulseRed),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Play video on',
+                        style: TextStyle(
+                          color: pulseText,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    if (PulseCastService.instance.isConnected)
+                      IconButton(
+                        tooltip: 'Disconnect',
+                        onPressed: () async {
+                          await PulseCastService.instance.disconnect();
+                          if (mounted) {
+                            setState(() => _castActive = false);
+                            await _controller.play();
+                          }
+                          if (sheetContext.mounted) Navigator.pop(sheetContext);
+                        },
+                        icon: const Icon(Icons.cast_connected, color: pulseMuted),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                StreamBuilder<List<GoogleCastDevice>>(
+                  stream: GoogleCastDiscoveryManager.instance.devicesStream,
+                  builder: (context, snapshot) {
+                    final devices = snapshot.data ?? const <GoogleCastDevice>[];
+                    if (devices.isEmpty) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Text(
+                          'Searching for Cast devices…\nConnect your phone and TV to the same Wi-Fi.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: pulseMuted),
+                        ),
+                      );
+                    }
+                    return ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 320),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: devices.length,
+                        itemBuilder: (context, index) {
+                          final device = devices[index];
+                          return ListTile(
+                            leading: const Icon(Icons.tv_rounded, color: pulseRed),
+                            title: Text(device.friendlyName,
+                                style: const TextStyle(color: pulseText)),
+                            subtitle: Text(device.modelName ?? 'Google Cast device',
+                                style: const TextStyle(color: pulseMuted)),
+                            onTap: () async {
+                              try {
+                                await GoogleCastSessionManager.instance
+                                    .startSessionWithDevice(device);
+                                await PulseCastService.instance.castVideo(widget.video);
+                                await _controller.pause();
+                                if (mounted) {
+                                  setState(() {
+                                    _castActive = true;
+                                    _castPosition = Duration.zero;
+                                  });
+                                  _startCastPositionUpdates();
+                                }
+                                if (sheetContext.mounted) Navigator.pop(sheetContext);
+                              } catch (error) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Could not cast video: $error')),
+                                  );
+                                }
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      await GoogleCastDiscoveryManager.instance.stopDiscovery();
+    }
+  }
+
+  void _startCastPositionUpdates() {
+    _castPositionTimer?.cancel();
+    _castPositionTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) {
+        if (!mounted || !PulseCastService.instance.isConnected) return;
+        setState(() {
+          _castPosition =
+              GoogleCastRemoteMediaClient.instance.playerPosition;
+        });
+      },
+    );
+  }
+
+  Future<void> _toggleCastPlayback() async {
+    final client = GoogleCastRemoteMediaClient.instance;
+    if (client.mediaStatus?.playerState == CastMediaPlayerState.playing) {
+      await client.pause();
+    } else {
+      await client.play();
+    }
   }
 
   Future<void> _initialize() async {
@@ -731,6 +870,10 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   }
 
   Future<void> _togglePlayback() async {
+    if (_castActive) {
+      await _toggleCastPlayback();
+      return;
+    }
     if (!_controller.value.isInitialized) return;
     if (_controller.value.isPlaying) {
       await _controller.pause();
@@ -742,6 +885,15 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   }
 
   Future<void> _seekBy(Duration offset) async {
+    if (_castActive) {
+      final target = (_castPosition.inMilliseconds + offset.inMilliseconds)
+          .clamp(0, widget.video.durationMs).toInt();
+      await GoogleCastRemoteMediaClient.instance.seek(
+        GoogleCastMediaSeekOption(position: Duration(milliseconds: target)),
+      );
+      if (mounted) setState(() => _castPosition = Duration(milliseconds: target));
+      return;
+    }
     if (!_controller.value.isInitialized) return;
     final target =
         (_controller.value.position.inMilliseconds + offset.inMilliseconds)
@@ -819,6 +971,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   @override
   void dispose() {
     _hideControlsTimer?.cancel();
+    _castPositionTimer?.cancel();
     if (_controller.value.isInitialized &&
         _controller.value.position > Duration.zero) {
       widget.onPositionChanged(_controller.value.position);
@@ -838,9 +991,11 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
     final duration = value.isInitialized
         ? value.duration
         : Duration(milliseconds: widget.video.durationMs);
-    final position = _seeking
-        ? Duration(milliseconds: _seekValue.round())
-        : value.position;
+    final position = _castActive
+        ? _castPosition
+        : _seeking
+            ? Duration(milliseconds: _seekValue.round())
+            : value.position;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: _fullScreen
@@ -848,6 +1003,16 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
           : AppBar(
               backgroundColor: pulseBackground,
               title: const Text('Now Watching'),
+              actions: [
+                IconButton(
+                  tooltip: _castActive ? 'Casting' : 'Cast video',
+                  onPressed: _showCastDevices,
+                  icon: Icon(
+                    _castActive ? Icons.cast_connected : Icons.cast,
+                    color: _castActive ? pulseRed : null,
+                  ),
+                ),
+              ],
             ),
       body: Column(
         children: [
@@ -955,6 +1120,12 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                     ),
                                     const SizedBox(width: 10),
                                     _VideoActionButton(
+                                      icon: _castActive ? Icons.cast_connected : Icons.cast,
+                                      tooltip: _castActive ? 'Casting' : 'Cast video',
+                                      onPressed: _showCastDevices,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _VideoActionButton(
                                       icon: Icons.screen_rotation_alt_rounded,
                                       tooltip: 'Rotate display',
                                       onPressed: _toggleFullScreen,
@@ -984,7 +1155,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                   width: 88,
                                   height: 88,
                                   child: FilledButton(
-                                    onPressed: _togglePlayback,
+                                    onPressed: _castActive ? _toggleCastPlayback : _togglePlayback,
                                     style: FilledButton.styleFrom(
                                       backgroundColor: Colors.black.withValues(
                                         alpha: 0.5,
@@ -994,7 +1165,9 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                       shape: const CircleBorder(),
                                     ),
                                     child: Icon(
-                                      value.isPlaying
+                                      (_castActive
+                                                  ? GoogleCastRemoteMediaClient.instance.mediaStatus?.playerState == CastMediaPlayerState.playing
+                                                  : value.isPlaying)
                                           ? Icons.pause_rounded
                                           : Icons.play_arrow_rounded,
                                       size: 42,
