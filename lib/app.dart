@@ -184,7 +184,22 @@ class _PulseAppShellState extends State<_PulseAppShell>
     }
     if (count == _lastIndexedDownloadCount) return;
     _lastIndexedDownloadCount = count;
-    if (mounted) unawaited(_scanMedia());
+    // A completed download is already published to MediaStore. Refresh only
+    // the audio collection: a full scan toggles the global loading state and
+    // reloads saved theme preferences, which can reset the active palette.
+    if (mounted) unawaited(_refreshDownloadedLibrary());
+  }
+
+  Future<void> _refreshDownloadedLibrary() async {
+    try {
+      final audioTracks = await _mediaCatalog.scanAudio();
+      if (!mounted) return;
+      setState(() {
+        _tracks = audioTracks;
+      });
+    } on PlatformException catch (error) {
+      debugPrint('Pulse could not refresh downloaded music: ${error.message}');
+    }
   }
 
   void _onWidgetThemeChanged() => unawaited(_updateHomeWidget());
@@ -2472,15 +2487,18 @@ class _SettingsHeading extends StatelessWidget {
   final String title;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 4, bottom: 6),
-    child: Text(
-      title.toUpperCase(),
-      style: TextStyle(
-        color: pulseRed,
-        fontSize: 11,
-        fontWeight: FontWeight.w800,
-        letterSpacing: 1.2,
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pulseThemePalette,
+    builder: (context, _) => Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 6),
+      child: Text(
+        title.toUpperCase(),
+        style: TextStyle(
+          color: pulseRed,
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 1.2,
+        ),
       ),
     ),
   );
