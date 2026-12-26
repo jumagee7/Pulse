@@ -144,25 +144,40 @@ class _PulseWavePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final morph = Curves.easeInOutCubic.transform(
+      ((progress - 0.34) / 0.32).clamp(0.0, 1.0),
+    );
+
+    // The logo contains three vertical waveform bars. Their final proportions
+    // are matched here so the animated bars line up with the mark underneath.
+    const finalBars = <({double x, double height, double width})>[
+      (x: -12.3, height: 26.0, width: 11.3),
+      (x: 1.3, height: 58.0, width: 15.9),
+      (x: 12.3, height: 26.0, width: 11.3),
+    ];
+
     final paint = Paint()
-      ..color = color.withValues(alpha: 1 - morph * 0.35)
-      ..strokeWidth = 5.2
+      ..color = color.withValues(alpha: 1 - morph * 0.18)
       ..strokeCap = StrokeCap.round;
-    const count = 27;
+
     final centerX = size.width / 2;
     final centerY = size.height / 2;
     final phase = progress * math.pi * 8;
-    final morph = ((progress - 0.34) / 0.32).clamp(0.0, 1.0);
-    for (var i = 0; i < count; i++) {
-      final normalized = (i - (count - 1) / 2) / ((count - 1) / 2);
-      final envelope = math.exp(-normalized * normalized * 2.8);
-      final wave = (math.sin(i * 0.72 - phase) * 0.5 + 0.5);
-      final pulse = 0.25 + wave * 0.75;
-      final height = (8 + 68 * envelope * pulse) * (1 - morph * 0.88);
-      final x = centerX + (i - (count - 1) / 2) * 6.7 * (1 - morph * 0.96);
+    final scale = size.height / 116.0;
+
+    for (var i = 0; i < finalBars.length; i++) {
+      final bar = finalBars[i];
+      final wave = (math.sin(i * 1.35 - phase) * 0.5 + 0.5);
+      final animatedHeight = 12 + wave * 66;
+      final height = animatedHeight * (1 - morph) + bar.height * morph;
+      final animatedX = (i - 1) * 25.0;
+      final x = (animatedX * (1 - morph) + bar.x * morph) * scale;
+      final width = (5.2 * (1 - morph) + bar.width * morph) * scale;
+
+      paint.strokeWidth = width;
       canvas.drawLine(
-        Offset(x, centerY - height / 2),
-        Offset(x, centerY + height / 2),
+        Offset(centerX + x, centerY - height * scale / 2),
+        Offset(centerX + x, centerY + height * scale / 2),
         paint,
       );
     }
