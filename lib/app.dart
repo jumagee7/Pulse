@@ -14,6 +14,7 @@ import 'screens/equalizer_sheet.dart';
 import 'screens/music_screens.dart';
 import 'screens/video_screens.dart';
 import 'services/battery_service.dart';
+import 'services/download_store.dart';
 import 'services/equalizer_service.dart';
 import 'services/github_updater.dart';
 import 'services/library_store.dart';
@@ -1363,6 +1364,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     }
 
     section('events', _diagnosticsEvents);
+    section('downloads', DownloadStore.diagnostics);
     section('player', widget.handler.diagnostics);
     section('youtube', widget.handler.youtube.diagnostics);
     return buffer.toString();
