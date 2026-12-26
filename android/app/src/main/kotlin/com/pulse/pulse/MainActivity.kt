@@ -145,6 +145,83 @@ class MainActivity : AudioServiceActivity() {
                     result.error("MEDIA_OPERATION_FAILED", error.message, null)
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pulse/updater")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "canInstallPackages" -> result.success(
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                                packageManager.canRequestPackageInstalls()
+                        )
+                        "requestInstallPermission" -> {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                                packageManager.canRequestPackageInstalls()
+                            ) {
+                                result.success(true)
+                            } else {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:$packageName"),
+                                    ),
+                                )
+                                result.success(false)
+                            }
+                        }
+                        "installApk" -> {
+                            val path = call.argument<String>("path")
+                                ?: error("The downloaded APK path is missing.")
+                            val apk = File(path)
+                            require(apk.isFile && apk.length() > 0) {
+                                "The downloaded APK is missing or empty."
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                error("Allow Pulse to install apps in Android settings first.")
+                            }
+                            @Suppress("DEPRECATION")
+                            val archive = packageManager.getPackageArchiveInfo(path, 0)
+                                ?: error("Android could not read the downloaded APK.")
+                            require(archive.packageName == packageName) {
+                                "This APK is not a Pulse update."
+                            }
+                            @Suppress("DEPRECATION")
+                            val installed = packageManager.getPackageInfo(packageName, 0)
+                            val candidateCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                archive.longVersionCode
+                            } else {
+                                @Suppress("DEPRECATION")
+                                archive.versionCode.toLong()
+                            }
+                            val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                installed.longVersionCode
+                            } else {
+                                @Suppress("DEPRECATION")
+                                installed.versionCode.toLong()
+                            }
+                            require(candidateCode > installedCode) {
+                                "This APK is not newer than the installed Pulse version."
+                            }
+                            val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                apk,
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(installIntent)
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("PULSE_UPDATE_FAILED", error.message ?: "Could not install the update.", null)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pulse/widget")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
