@@ -81,6 +81,20 @@ class DownloadStore extends ChangeNotifier {
 
   static const _prefsKey = 'pulse.downloads.v1';
 
+  // Keep recent download diagnostics in memory so they are included in the
+  // in-app diagnostics export, not only the Flutter debug console.
+  static final List<String> _diagnosticLog = <String>[];
+
+  static List<String> get diagnostics =>
+      List<String>.unmodifiable(_diagnosticLog);
+
+  static void _recordDiagnostic(String message) {
+    final line = '${DateTime.now().toIso8601String()} $message';
+    _diagnosticLog.add(line);
+    if (_diagnosticLog.length > 120) _diagnosticLog.removeAt(0);
+    _recordDiagnostic(message);
+  }
+
   final YoutubeService youtube;
   final HttpClient _http = HttpClient()..autoUncompress = false;
   final Map<String, _DownloadEntry> _entries = {};
@@ -198,7 +212,7 @@ class DownloadStore extends ChangeNotifier {
     await load();
     if (_entries.containsKey(videoId) || _downloading.contains(videoId)) return;
 
-    debugPrint('[PulseDownload][$videoId] START title="${track.title}" artist="${track.artist}"');
+    _recordDiagnostic('[PulseDownload][$videoId] START title="${track.title}" artist="${track.artist}"');
     final downloadStartedAt = DateTime.now();
     _downloading.add(videoId);
     _activeTracks[videoId] = track;
@@ -228,7 +242,7 @@ class DownloadStore extends ChangeNotifier {
           : null;
 
       var offset = partialFile == null ? 0 : await partialFile.length();
-      debugPrint('[PulseDownload][$videoId] storage=${directory.path} resumeBytes=$offset format=${extension.isEmpty ? "new" : extension}');
+      _recordDiagnostic('[PulseDownload][$videoId] storage=${directory.path} resumeBytes=$offset format=${extension.isEmpty ? "new" : extension}');
       _receivedBytes[videoId] = offset;
       String? chunkedExtension;
       try {
@@ -252,7 +266,7 @@ class DownloadStore extends ChangeNotifier {
         await partialFile!.rename(audioFile.path);
         partialFile = null;
       } else {
-      debugPrint('[PulseDownload][$videoId] sequential stream open offset=$offset');
+      _recordDiagnostic('[PulseDownload][$videoId] sequential stream open offset=$offset');
       var response = await youtube.openAudioStream(
         videoId,
         offset > 0 ? offset : null,
@@ -269,7 +283,7 @@ class DownloadStore extends ChangeNotifier {
         response = await youtube.openAudioStream(videoId, null, null);
       }
 
-      debugPrint('[PulseDownload][$videoId] stream ready contentType=${response.contentType} contentLength=${response.contentLength} sourceLength=${response.sourceLength} offset=${response.offset}');
+      _recordDiagnostic('[PulseDownload][$videoId] stream ready contentType=${response.contentType} contentLength=${response.contentLength} sourceLength=${response.sourceLength} offset=${response.offset}');
       final isMp4 = response.contentType.toLowerCase().contains('mp4');
       final resolvedExtension = isMp4 ? 'm4a' : 'webm';
       if (extension.isNotEmpty && extension != resolvedExtension && offset > 0) {
@@ -320,7 +334,7 @@ class DownloadStore extends ChangeNotifier {
           sink = null;
 
           final expected = _totalBytes[videoId];
-          debugPrint('[PulseDownload][$videoId] sequential bytes=$offset expected=$expected');
+          _recordDiagnostic('[PulseDownload][$videoId] sequential bytes=$offset expected=$expected');
           if (expected != null && offset != expected) {
             throw HttpException(
               'Incomplete audio response: received $offset of $expected bytes.',
@@ -329,7 +343,7 @@ class DownloadStore extends ChangeNotifier {
           notifyListeners();
           break;
         } catch (error, stack) {
-          debugPrint('[PulseDownload][$videoId] sequential attempt ${attempt + 1} failed at byte=$offset: $error\n$stack');
+          _recordDiagnostic('[PulseDownload][$videoId] sequential attempt ${attempt + 1} failed at byte=$offset: $error\n$stack');
           await sink?.close();
           attempt++;
           if (attempt >= 3) rethrow;
@@ -376,9 +390,9 @@ class DownloadStore extends ChangeNotifier {
       final completedAudioFile = audioFile!;
       // Resolve and save the exact YouTube thumbnail before publishing. For
       // M4A, also write the cover and text tags into the audio container itself.
-      debugPrint('[PulseDownload][$videoId] audio verified bytes=${await completedAudioFile.length()}');
+      _recordDiagnostic('[PulseDownload][$videoId] audio verified bytes=${await completedAudioFile.length()}');
       final artwork = await artworkFuture;
-      debugPrint('[PulseDownload][$videoId] artwork=${artwork == null ? "not found" : "${artwork.bytes.length} bytes (${artwork.extension})"}');
+      _recordDiagnostic('[PulseDownload][$videoId] artwork=${artwork == null ? "not found" : "${artwork.bytes.length} bytes (${artwork.extension})"}');
       if (artwork != null) {
         artworkPath = await _saveArtwork(
           videoId,
@@ -396,7 +410,7 @@ class DownloadStore extends ChangeNotifier {
       if (completedAudioFile.path.toLowerCase().endsWith('.m4a')) {
         try {
           final sourceBytes = await completedAudioFile.readAsBytes();
-          debugPrint('[PulseDownload][$videoId] tagging M4A inputBytes=${sourceBytes.length} artworkBytes=${artwork?.bytes.length ?? 0} title="${parsedTitle.title}" artist="$resolvedArtist"');
+          _recordDiagnostic('[PulseDownload][$videoId] tagging M4A inputBytes=${sourceBytes.length} artworkBytes=${artwork?.bytes.length ?? 0} title="${parsedTitle.title}" artist="$resolvedArtist"');
           final taggedBytes = Mp4Tagger.embedMetadata(
             sourceBytes,
             artwork: artwork?.bytes,
@@ -405,15 +419,15 @@ class DownloadStore extends ChangeNotifier {
           );
           if (taggedBytes != null) {
             await completedAudioFile.writeAsBytes(taggedBytes, flush: true);
-            debugPrint('[PulseDownload][$videoId] M4A tagging success outputBytes=${taggedBytes.length}');
+            _recordDiagnostic('[PulseDownload][$videoId] M4A tagging success outputBytes=${taggedBytes.length}');
           } else {
-            debugPrint('[PulseDownload][$videoId] M4A tagger returned null; no tags embedded');
+            _recordDiagnostic('[PulseDownload][$videoId] M4A tagger returned null; no tags embedded');
           }
         } catch (error, stack) {
-          debugPrint('[PulseDownload][$videoId] M4A tagging exception: $error\n$stack');
+          _recordDiagnostic('[PulseDownload][$videoId] M4A tagging exception: $error\n$stack');
         }
       } else {
-        debugPrint('Pulse download: artwork retained as sidecar for WebM track $videoId; WebM attachment embedding is not supported by this tagger.');
+        _recordDiagnostic('Pulse download: artwork retained as sidecar for WebM track $videoId; WebM attachment embedding is not supported by this tagger.');
       }
 
       // Publish only after metadata embedding, so MediaStore receives the
@@ -422,7 +436,7 @@ class DownloadStore extends ChangeNotifier {
         final mimeType = completedAudioFile.path.toLowerCase().endsWith('.webm')
             ? 'audio/webm'
             : 'audio/mp4';
-        debugPrint('[PulseDownload][$videoId] MediaStore publish started mimeType=$mimeType');
+        _recordDiagnostic('[PulseDownload][$videoId] MediaStore publish started mimeType=$mimeType');
         final publishedUri = await const MethodChannel('com.pulse/media').invokeMethod<String>(
           'publishAudio',
           {
@@ -433,7 +447,7 @@ class DownloadStore extends ChangeNotifier {
             'mimeType': mimeType,
           },
         );
-        debugPrint('[PulseDownload][$videoId] MediaStore publish result=${publishedUri ?? "no URI returned"}');
+        _recordDiagnostic('[PulseDownload][$videoId] MediaStore publish result=${publishedUri ?? "no URI returned"}');
       }
 
       _entries[videoId] = _DownloadEntry(
@@ -446,11 +460,11 @@ class DownloadStore extends ChangeNotifier {
         downloadedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await _persist();
-      debugPrint('[PulseDownload][$videoId] COMPLETE elapsedMs=${DateTime.now().difference(downloadStartedAt).inMilliseconds} bytes=${await completedAudioFile.length()} artist="$resolvedArtist" artworkSidecar=${artworkPath != null}');
+      _recordDiagnostic('[PulseDownload][$videoId] COMPLETE elapsedMs=${DateTime.now().difference(downloadStartedAt).inMilliseconds} bytes=${await completedAudioFile.length()} artist="$resolvedArtist" artworkSidecar=${artworkPath != null}');
       _progress[videoId] = 1;
       notifyListeners();
     } catch (error, stack) {
-      debugPrint('[PulseDownload][$videoId] FAILED elapsedMs=${DateTime.now().difference(downloadStartedAt).inMilliseconds}: $error\n$stack');
+      _recordDiagnostic('[PulseDownload][$videoId] FAILED elapsedMs=${DateTime.now().difference(downloadStartedAt).inMilliseconds}: $error\n$stack');
       // Preserve partial audio for the next attempt. Never delete good bytes
       // just because a connection dropped or optional metadata failed.
       if (audioFile != null &&
@@ -488,10 +502,10 @@ class DownloadStore extends ChangeNotifier {
 
     StreamAudioResponse probe;
     try {
-      debugPrint('[PulseDownload][$videoId] chunk capability probe range=$resumeOffset-$resumeOffset');
+      _recordDiagnostic('[PulseDownload][$videoId] chunk capability probe range=$resumeOffset-$resumeOffset');
       probe = await youtube.openDownloadRange(videoId, resumeOffset, resumeOffset);
     } on UnsupportedError catch (error) {
-      debugPrint('[PulseDownload][$videoId] range requests unsupported: $error');
+      _recordDiagnostic('[PulseDownload][$videoId] range requests unsupported: $error');
       return null;
     }
     final total = probe.sourceLength;
@@ -505,7 +519,7 @@ class DownloadStore extends ChangeNotifier {
       return null;
     }
     _totalBytes[videoId] = total;
-    debugPrint('[PulseDownload][$videoId] chunk transfer format=$extension totalBytes=$total chunkSize=$chunkSize concurrency=$concurrency');
+    _recordDiagnostic('[PulseDownload][$videoId] chunk transfer format=$extension totalBytes=$total chunkSize=$chunkSize concurrency=$concurrency');
 
     final ranges = <(int, int)>[];
     for (var start = resumeOffset; start < total; start += chunkSize) {
@@ -547,7 +561,7 @@ class DownloadStore extends ChangeNotifier {
               throw HttpException('Incomplete chunk: received $received of $expected bytes.');
             }
             succeeded = true;
-            debugPrint('[PulseDownload][$videoId] chunk ${rangeIndex + 1}/${ranges.length} range=$start-$end bytes=$received');
+            _recordDiagnostic('[PulseDownload][$videoId] chunk ${rangeIndex + 1}/${ranges.length} range=$start-$end bytes=$received');
             completedBytes += received;
             _receivedBytes[videoId] = completedBytes;
             _progress[videoId] = (completedBytes / total).clamp(0.0, 1.0);
@@ -555,7 +569,7 @@ class DownloadStore extends ChangeNotifier {
             notifyListeners();
           } catch (error, stack) {
             lastError = error;
-            debugPrint('[PulseDownload][$videoId] chunk ${rangeIndex + 1}/${ranges.length} range=$start-$end attempt=${attempt + 1}/3 failed: $error\n$stack');
+            _recordDiagnostic('[PulseDownload][$videoId] chunk ${rangeIndex + 1}/${ranges.length} range=$start-$end attempt=${attempt + 1}/3 failed: $error\n$stack');
             await file?.close();
             if (attempt < 2) {
               await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
@@ -702,7 +716,7 @@ class DownloadStore extends ChangeNotifier {
         await response.drain<void>();
       }
     } catch (error) {
-      debugPrint('Pulse artwork catalogue lookup failed: $error');
+      _recordDiagnostic('Pulse artwork catalogue lookup failed: $error');
     }
 
     final uri = track.artworkUri;
@@ -720,13 +734,13 @@ class DownloadStore extends ChangeNotifier {
         }
       }
     }
-    debugPrint('[PulseDownload][${track.videoId}] artwork candidates=${candidates.length} title="${parsed.title}" artist="${knownArtist ?? "unresolved"}"');
+    _recordDiagnostic('[PulseDownload][${track.videoId}] artwork candidates=${candidates.length} title="${parsed.title}" artist="${knownArtist ?? "unresolved"}"');
     for (final candidate in candidates) {
       try {
         final request = await _http.getUrl(Uri.parse(candidate.url));
         final response = await request.close();
         if (response.statusCode != HttpStatus.ok) {
-          debugPrint('[PulseDownload][${track.videoId}] artwork HTTP ${response.statusCode} host=${Uri.tryParse(candidate.url)?.host}');
+          _recordDiagnostic('[PulseDownload][${track.videoId}] artwork HTTP ${response.statusCode} host=${Uri.tryParse(candidate.url)?.host}');
           await response.drain<void>();
           continue;
         }
@@ -744,7 +758,7 @@ class DownloadStore extends ChangeNotifier {
             String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' &&
             String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP';
         if (png || jpeg || webp) {
-          debugPrint('[PulseDownload][${track.videoId}] artwork success bytes=${bytes.length} type=${png ? "png" : webp ? "webp" : "jpg"} host=${Uri.tryParse(candidate.url)?.host}');
+          _recordDiagnostic('[PulseDownload][${track.videoId}] artwork success bytes=${bytes.length} type=${png ? "png" : webp ? "webp" : "jpg"} host=${Uri.tryParse(candidate.url)?.host}');
           return (
             bytes: bytes,
             extension: png ? 'png' : webp ? 'webp' : 'jpg',
@@ -752,11 +766,11 @@ class DownloadStore extends ChangeNotifier {
           );
         }
       } catch (error, stack) {
-        debugPrint('[PulseDownload][${track.videoId}] artwork source failed host=${Uri.tryParse(candidate.url)?.host}: $error\n$stack');
+        _recordDiagnostic('[PulseDownload][${track.videoId}] artwork source failed host=${Uri.tryParse(candidate.url)?.host}: $error\n$stack');
         // Try the next artwork source.
       }
     }
-    debugPrint('[PulseDownload][${track.videoId}] artwork lookup exhausted all candidates');
+    _recordDiagnostic('[PulseDownload][${track.videoId}] artwork lookup exhausted all candidates');
     return null;
   }
 
