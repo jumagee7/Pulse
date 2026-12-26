@@ -8,7 +8,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/track.dart';
-import 'mp4_tagger.dart';
 import 'youtube_service.dart';
 
 /// A persisted record of one downloaded track.
@@ -98,13 +97,18 @@ class DownloadStore extends ChangeNotifier {
   final Map<String, int?> _totalBytes = {};
   Directory? _directory;
   bool _loaded = false;
+  Future<void>? _loadingFuture;
 
   bool get isLoaded => _loaded;
 
   /// Loads the persisted index. Safe to call multiple times; failures (e.g.
   /// missing plugin in tests) leave the store empty but functional.
-  Future<void> load() async {
-    if (_loaded) return;
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    return _loadingFuture ??= _load();
+  }
+
+  Future<void> _load() async {
     _loaded = true;
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -261,6 +265,7 @@ class DownloadStore extends ChangeNotifier {
                 'Incomplete audio response: received $offset of $expected bytes.',
               );
             }
+            notifyListeners();
             break;
           } catch (_) {
             await sink?.close();
