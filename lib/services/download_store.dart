@@ -538,6 +538,10 @@ class DownloadStore extends ChangeNotifier {
     }
     var nextRange = 0;
     var completedBytes = resumeOffset;
+    final chunkFiles = List<File>.generate(
+      ranges.length,
+      (index) => File('${partialFile.path}.$index.chunk'),
+    );
 
     Future<void> worker() async {
       while (true) {
@@ -545,31 +549,30 @@ class DownloadStore extends ChangeNotifier {
         if (rangeIndex >= ranges.length) return;
         final (start, end) = ranges[rangeIndex];
         final expected = end - start + 1;
+        final chunkFile = chunkFiles[rangeIndex];
         var succeeded = false;
         Object? lastError;
         for (var attempt = 0; attempt < 3 && !succeeded; attempt++) {
-          RandomAccessFile? file;
+          IOSink? sink;
           try {
             final response = await youtube.openDownloadRange(videoId, start, end);
             if (response.offset != start || response.contentLength != expected) {
               await response.stream.drain<void>();
               throw HttpException('Invalid chunk length for bytes $start-$end.');
             }
-            // Preserve the preallocated file and all other workers' ranges.
-            file = await partialFile.open(mode: FileMode.writeOnlyExisting);
-            await file.setPosition(start);
+            sink = chunkFile.openWrite(mode: FileMode.write);
             var received = 0;
             await for (final data in response.stream) {
               received += data.length;
               if (received > expected) {
                 throw HttpException('Chunk exceeded requested byte range.');
               }
-              await file.writeFrom(data);
+              sink.add(data);
             }
-            await file.flush();
-            await file.close();
-            file = null;
-            if (received != expected) {
+            await sink.flush();
+            await sink.close();
+            sink = null;
+            if (received != expected || await chunkFile.length() != expected) {
               throw HttpException('Incomplete chunk: received $received of $expected bytes.');
             }
             succeeded = true;
@@ -581,8 +584,8 @@ class DownloadStore extends ChangeNotifier {
             notifyListeners();
           } catch (error, stack) {
             lastError = error;
+            await sink?.close();
             _recordDiagnostic('[PulseDownload][$videoId] chunk ${rangeIndex + 1}/${ranges.length} range=$start-$end attempt=${attempt + 1}/3 failed: $error\n$stack');
-            await file?.close();
             if (attempt < 2) {
               await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
             }
@@ -599,14 +602,37 @@ class DownloadStore extends ChangeNotifier {
         concurrency < ranges.length ? concurrency : ranges.length,
         (_) => worker(),
       ));
+      // Merge independently downloaded chunks in byte-range order. Each
+      // worker owns a separate file, so parallel writes cannot truncate or
+      // overwrite another worker's data.
+      final sink = partialFile.openWrite(mode: FileMode.write);
+      try {
+        for (var index = 0; index < chunkFiles.length; index++) {
+          final chunkFile = chunkFiles[index];
+          final expected = ranges[index].$2 - ranges[index].$1 + 1;
+          if (!await chunkFile.exists() || await chunkFile.length() != expected) {
+            throw HttpException('Chunk $index failed final size verification.');
+          }
+          await for (final data in chunkFile.openRead()) {
+            sink.add(data);
+          }
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
       if (await partialFile.length() != total) {
         throw HttpException('Chunked download size verification failed.');
       }
+      for (final chunkFile in chunkFiles) {
+        if (await chunkFile.exists()) await chunkFile.delete();
+      }
     } catch (_) {
-      // Parallel writes can leave holes in a sparse file. Never treat its
-      // length as a resumable prefix; discard it and let the next attempt
-      // start cleanly rather than publishing corrupt audio.
+      // Never retain a partially merged file as a resumable prefix.
       if (await partialFile.exists()) await partialFile.delete();
+      for (final chunkFile in chunkFiles) {
+        if (await chunkFile.exists()) await chunkFile.delete();
+      }
       rethrow;
     }
     _receivedBytes[videoId] = total;
