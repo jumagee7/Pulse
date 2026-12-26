@@ -14,6 +14,8 @@ import 'screens/equalizer_sheet.dart';
 import 'screens/music_screens.dart';
 import 'screens/video_screens.dart';
 import 'services/battery_service.dart';
+import 'services/cast_service.dart';
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'services/download_store.dart';
 import 'services/equalizer_service.dart';
 import 'services/github_updater.dart';
@@ -876,6 +878,147 @@ class _PulseAppShellState extends State<_PulseAppShell>
     }
   }
 
+  Future<void> _showCastDevices() async {
+    final currentItem = widget.handler.mediaItem.value;
+    if (currentItem == null) {
+      _showMessage('Play a song before casting.');
+      return;
+    }
+    Track? currentTrack;
+    for (final track in widget.handler.queuedTracks) {
+      if (track.id == currentItem.id) {
+        currentTrack = track;
+        break;
+      }
+    }
+    currentTrack ??= _tracks.where((track) => track.id == currentItem.id).firstOrNull;
+    if (currentTrack == null) {
+      _showMessage('This track is not available to cast.');
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: pulseSurface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: pulseMuted.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  const Icon(Icons.cast_rounded, color: pulseRed),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Cast to a device',
+                      style: TextStyle(
+                        color: pulseText,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Disconnect',
+                    onPressed: () async {
+                      await PulseCastService.instance.disconnect();
+                      if (sheetContext.mounted) Navigator.pop(sheetContext);
+                      if (mounted) _showMessage('Disconnected from Cast device.');
+                    },
+                    icon: const Icon(Icons.cast_connected, color: pulseMuted),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              StreamBuilder<List<GoogleCastDevice>>(
+                stream: GoogleCastDiscoveryManager.instance.devicesStream,
+                builder: (context, snapshot) {
+                  final devices = snapshot.data ?? const <GoogleCastDevice>[];
+                  if (devices.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: Column(
+                        children: [
+                          Icon(Icons.wifi_tethering_rounded, color: pulseMuted, size: 30),
+                          SizedBox(height: 10),
+                          Text(
+                            'Searching for Cast devices…',
+                            style: TextStyle(color: pulseMuted),
+                          ),
+                          SizedBox(height: 5),
+                          Text(
+                            'Connect your phone and TV to the same Wi-Fi.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: pulseMuted, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 360),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: devices.length,
+                      separatorBuilder: (_, __) => Divider(
+                        color: Colors.white.withValues(alpha: 0.06),
+                        height: 1,
+                      ),
+                      itemBuilder: (context, index) {
+                        final device = devices[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const CircleAvatar(
+                            backgroundColor: pulseRaised,
+                            child: Icon(Icons.tv_rounded, color: pulseRed),
+                          ),
+                          title: Text(
+                            device.friendlyName,
+                            style: const TextStyle(color: pulseText, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            device.modelName ?? 'Google Cast device',
+                            style: const TextStyle(color: pulseMuted, fontSize: 12),
+                          ),
+                          trailing: const Icon(Icons.chevron_right, color: pulseMuted),
+                          onTap: () async {
+                            try {
+                              await GoogleCastSessionManager.instance.startSessionWithDevice(device);
+                              await PulseCastService.instance.castTrack(currentTrack!, widget.handler);
+                              if (sheetContext.mounted) Navigator.pop(sheetContext);
+                              if (mounted) _showMessage('Casting to ${device.friendlyName}.');
+                            } catch (error) {
+                              if (mounted) _showMessage('Could not cast: $error');
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _showTrackOptions(Track track) async {
     final isDownload = track.downloadPath != null;
     final action = await showModalBottomSheet<String>(
@@ -1559,8 +1702,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         onCollapse: () => setState(() {
           _tab = _nowPlayingReturnTab;
         }),
-        onCast: () =>
-            _showMessage('Casting is not available for local playback yet.'),
+        onCast: _showCastDevices,
         lyricsService: _lyricsService,
       ),
       VideosScreen(
