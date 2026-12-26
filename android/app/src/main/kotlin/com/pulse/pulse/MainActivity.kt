@@ -20,6 +20,7 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import kotlin.math.roundToInt
+import java.util.concurrent.Executors
 
 class MainActivity : AudioServiceActivity() {
     private var pendingDeleteResult: MethodChannel.Result? = null
@@ -27,6 +28,7 @@ class MainActivity : AudioServiceActivity() {
     private var pendingSystemSoundResult: MethodChannel.Result? = null
     private var pendingSystemSoundUri: Uri? = null
     private var pendingSystemSoundType: Int? = null
+    private val artworkExecutor = Executors.newFixedThreadPool(2)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -55,14 +57,14 @@ class MainActivity : AudioServiceActivity() {
                             val mediaUri = call.argument<String>("mediaUri")
                             val preferExactArtwork =
                                 call.argument<Boolean>("preferExactArtwork") ?: false
-                            result.success(
-                                MediaCatalog.loadArtwork(
-                                    this,
-                                    uri,
-                                    mediaUri,
-                                    preferExactArtwork,
-                                ),
-                            )
+                            artworkExecutor.execute {
+                                try {
+                                    val artwork = MediaCatalog.loadArtwork(this, uri, mediaUri, preferExactArtwork)
+                                    runOnUiThread { result.success(artwork) }
+                                } catch (error: Exception) {
+                                    runOnUiThread { result.error("ARTWORK_LOAD_FAILED", error.message, null) }
+                                }
+                            }
                         }
                         "deleteAudio" -> {
                             val uri = call.argument<String>("uri")?.let(Uri::parse)
