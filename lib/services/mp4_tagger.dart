@@ -15,6 +15,7 @@ class Mp4Tagger {
     Uint8List? artwork,
     String? title,
     String? artist,
+    void Function(String message)? onDiagnostic,
   }) {
     if ((artwork == null || artwork.isEmpty) &&
         (title == null || title.isEmpty) &&
@@ -31,11 +32,25 @@ class Mp4Tagger {
         firstMdatStart = box.start;
       }
     }
-    if (moov == null) return null;
+    if (moov == null) {
+      onDiagnostic?.call(
+        'MP4 tagging rejected: no readable top-level moov atom; '
+        'parsed atoms=${topLevel.map((box) => box.type).join(",")}; '
+        'fileBytes=${data.length}',
+      );
+      return null;
+    }
 
     final payload = data.sublist(moov.payloadStart, moov.end);
     var taggedPayload = _tagMoovPayload(payload, artwork, title, artist);
-    if (taggedPayload == null) return null;
+    if (taggedPayload == null) {
+      onDiagnostic?.call(
+        'MP4 tagging rejected: moov metadata tree could not be updated; '
+        'moovBytes=${moov.size}; moovChildren='
+        '${_parseBoxes(payload, 0, payload.length).map((box) => box.type).join(",")}',
+      );
+      return null;
+    }
 
     // If moov is before media data, enlarging it shifts every absolute
     // stco/co64 chunk offset. Adjust those offsets before writing the atom.
