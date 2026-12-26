@@ -97,6 +97,9 @@ class YoutubeService {
   Future<Uri> resolveAudioUri(String videoId) async =>
       (await _resolveAudioStream(videoId)).uri;
 
+  Future<String> resolveAudioMimeType(String videoId) async =>
+      (await _resolveAudioStream(videoId)).mimeType;
+
   Future<_CachedAudioStream> _resolveAudioStream(String videoId) async {
     final cached = _audioCache[videoId];
     if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
