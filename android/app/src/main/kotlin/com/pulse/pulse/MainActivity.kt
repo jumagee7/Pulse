@@ -56,7 +56,15 @@ class MainActivity : AudioServiceActivity() {
                             val sourceUri = Uri.parse(rawUri)
                             require(sourceUri.scheme == "content") { "Only content URIs can be copied for casting." }
                             val castDir = java.io.File(cacheDir, "pulse_cast").apply { mkdirs() }
-                            val destination = java.io.File(castDir, "${System.currentTimeMillis()}_${sourceUri.lastPathSegment ?: "track"}")
+                            val mimeType = contentResolver.getType(sourceUri)
+                            val extension = android.webkit.MimeTypeMap.getSingleton()
+                                .getExtensionFromMimeType(mimeType)
+                            val baseName = sourceUri.lastPathSegment?.substringBeforeLast('.') ?: "track"
+                            val suffix = extension?.let { ".$it" } ?: ""
+                            val destination = java.io.File(
+                                castDir,
+                                "${System.currentTimeMillis()}_${baseName}$suffix"
+                            )
                             contentResolver.openInputStream(sourceUri).use { input ->
                                 requireNotNull(input) { "Could not open the selected audio file." }
                                 destination.outputStream().use { output -> input.copyTo(output) }
