@@ -56,10 +56,17 @@ class PulseCastService {
       throw StateError('Pulse could not start its local casting bridge.');
     }
 
-    final items = tracks.map((track) {
+    final activeTrack = tracks[initialIndex];
+    final activeMime = activeTrack.videoId != null && !activeTrack.isDownloaded
+        ? await handler.youtube.resolveAudioMimeType(activeTrack.videoId!)
+        : null;
+    final items = tracks.asMap().entries.map((entry) {
+      final track = entry.value;
       final ext = (track.downloadPath ?? track.path).toLowerCase();
-      final mime = track.videoId != null && !track.isDownloaded
-          ? 'audio/mp4'
+      final mime = entry.key == initialIndex && activeMime != null
+          ? activeMime
+          : track.videoId != null && !track.isDownloaded
+              ? 'audio/mp4'
           : ext.endsWith('.m4a') || ext.endsWith('.mp4')
               ? 'audio/mp4'
               : ext.endsWith('.flac')
