@@ -1142,51 +1142,42 @@ class NowPlayingScreen extends StatelessWidget {
                           ],
                         ),
                         SizedBox(height: compact ? 1 : 5),
-                        StreamBuilder<Duration>(
-                          stream: GoogleCastRemoteMediaClient.instance.playerPositionStream,
-                          builder: (context, castPositionSnapshot) =>
-                              StreamBuilder<Duration>(
-                            stream: handler.player.positionStream,
-                            builder: (context, positionSnapshot) =>
-                                StreamBuilder(
-                            stream: GoogleCastRemoteMediaClient.instance.mediaStatusStream,
-                            builder: (context, castSnapshot) {
-                              final casting = PulseCastService.instance.isConnected;
-                              final position = casting
-                                  ? castPositionSnapshot.data ?? GoogleCastRemoteMediaClient.instance.playerPosition
-                                  : positionSnapshot.data ?? Duration.zero;
-                              final shownDuration = casting
-                                  ? castSnapshot.data?.mediaInformation?.duration ?? duration
-                                  : duration;
-                              return Column(
-                                children: [
-                                  PulseSeekBar(
-                                    duration: shownDuration,
-                                    position: position,
-                                    onSeek: onSeek,
+                        StreamBuilder<PlaybackState>(
+                          stream: handler.playbackState,
+                          builder: (context, remoteStateSnapshot) {
+                            final casting = PulseCastService.instance.isConnected;
+                            final remoteState = remoteStateSnapshot.data;
+                            final position = casting
+                                ? remoteState?.updatePosition ?? Duration.zero
+                                : handler.player.position;
+                            final shownDuration = duration;
+                            return Column(
+                              children: [
+                                PulseSeekBar(
+                                  duration: shownDuration,
+                                  position: position,
+                                  onSeek: onSeek,
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        _formatDuration(position),
+                                        style: const TextStyle(color: pulseMuted, fontSize: 11),
+                                      ),
+                                      Text(
+                                        _formatDuration(shownDuration),
+                                        style: const TextStyle(color: pulseMuted, fontSize: 11),
+                                      ),
+                                    ],
                                   ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 3),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Text(
-                                          _formatDuration(position),
-                                          style: const TextStyle(color: pulseMuted, fontSize: 11),
-                                        ),
-                                        Text(
-                                          _formatDuration(shownDuration),
-                                          style: const TextStyle(color: pulseMuted, fontSize: 11),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
-                              ),
                         SizedBox(height: compact ? 3 : 8),
                         Container(
                           padding: EdgeInsets.symmetric(
@@ -1242,17 +1233,9 @@ class NowPlayingScreen extends StatelessWidget {
                                       alpha: 0.42,
                                     ),
                                   ),
-                                  child: StreamBuilder(
-                                    stream: GoogleCastRemoteMediaClient.instance.mediaStatusStream,
-                                    builder: (context, castSnapshot) {
-                                      final castPlaying = PulseCastService.instance.isConnected
-                                          ? castSnapshot.data?.playerState == CastMediaPlayerState.playing
-                                          : playing;
-                                      return Icon(
-                                        castPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                                        size: 34,
-                                      );
-                                    },
+                                  child: Icon(
+                                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                    size: 34,
                                   ),
                                 ),
                               ),
