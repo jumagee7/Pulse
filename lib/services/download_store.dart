@@ -361,24 +361,26 @@ class DownloadStore extends ChangeNotifier {
       await partialFile.rename(audioFile.path);
       partialFile = null;
 
-      // Keep Pulse's verified local copy for reliable offline playback, and
-      // publish a second copy through MediaStore so every music app can see it.
+      }
+
+      // Both the parallel-chunk and sequential paths converge here. Publish
+      // only after verification and final rename, so every completed download
+      // appears in Android's shared Music/Pulse collection.
+      final completedAudioFile = audioFile!;
       if (Platform.isAndroid) {
-        final mimeType = audioFile.path.endsWith('.webm')
+        final mimeType = completedAudioFile.path.endsWith('.webm')
             ? 'audio/webm'
             : 'audio/mp4';
         await const MethodChannel('com.pulse/media').invokeMethod<String>(
           'publishAudio',
           {
-            'sourcePath': audioFile.path,
+            'sourcePath': completedAudioFile.path,
             'title': track.title,
             'artist': track.artist,
             'videoId': videoId,
             'mimeType': mimeType,
           },
         );
-      }
-
       }
 
       // Artwork is optional and deliberately happens after audio is safe.
