@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/track.dart';
 import 'music_handler.dart';
+import 'media_catalog.dart';
 
 /// Google Cast sender plus a small LAN media bridge. The receiver fetches
 /// media from the phone, so local files and YouTube streams use the same URL
@@ -77,12 +78,14 @@ class PulseCastService {
                           ? 'audio/wav'
                           : 'audio/mpeg';
       final artwork = Uri.tryParse(track.artworkUri ?? '');
-      final hasArtwork = track.artworkUri?.trim().isNotEmpty == true;
       final remoteArtwork = artwork != null &&
           (artwork.scheme == 'https' || artwork.scheme == 'http');
+      // Local tracks may have their only cover embedded in the audio file.
+      // Always expose the local artwork endpoint for them so the receiver
+      // can request extracted artwork even when MediaStore has no album URI.
       final artworkUrl = remoteArtwork
           ? artwork
-          : hasArtwork
+          : track.videoId == null || track.isDownloaded
               ? Uri(
                   scheme: 'http',
                   host: host,
@@ -322,19 +325,39 @@ class PulseCastService {
   }
 
   Future<void> _serveArtwork(HttpResponse response, Track track) async {
-    final raw = track.artworkUri;
-    if (raw == null || raw.trim().isEmpty) {
-      response.statusCode = HttpStatus.notFound;
+    // Use the same native artwork resolver as the library UI. It checks
+    // MediaStore artwork, thumbnails and finally the cover embedded in
+    // the actual audio file (including downloaded M4A covr atoms).
+    final bytes = await MediaCatalog().loadArtwork(
+      track.artworkUri,
+      mediaUri: track.path,
+    );
+    if (bytes != null && bytes.isNotEmpty) {
+      final isPng = bytes.length > 8 && bytes[0] == 0x89 &&
+          bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+      response.headers.contentType = ContentType.parse(isPng ? 'image/png' : 'image/jpeg');
+      response.headers.set(HttpHeaders.cacheControlHeader, 'public, max-age=3600');
+      response.headers.contentLength = bytes.length;
+      response.add(bytes);
       await response.close();
       return;
     }
-    final uri = Uri.tryParse(raw);
+
+    // Retain a direct-file fallback for sidecar artwork if native extraction
+    // is unavailable on a device or for a particular audio container.
+    final raw = track.artworkUri;
+    final uri = raw == null ? null : Uri.tryParse(raw);
     final cacheKey = 'artwork:$raw';
     final path = uri?.scheme == 'content'
         ? (_preparedFiles[cacheKey] ??= await const MethodChannel('com.pulse/media').invokeMethod<String>('copyForCast', {'uri': raw}) ?? '')
         : uri?.scheme == 'file'
             ? uri!.toFilePath()
-            : raw;
+            : (uri?.scheme == null ? raw : null);
+    if (path == null || path.isEmpty) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
     final file = File(path);
     if (!await file.exists()) {
       response.statusCode = HttpStatus.notFound;
