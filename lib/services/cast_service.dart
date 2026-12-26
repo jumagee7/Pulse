@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
+import 'package:flutter/services.dart';
 
 import '../models/track.dart';
 import 'music_handler.dart';
@@ -133,7 +134,16 @@ class PulseCastService {
 
       final rawPath = track.downloadPath ?? track.path;
       final fileUri = Uri.tryParse(rawPath);
-      final file = File(fileUri?.scheme == 'file' ? fileUri!.toFilePath() : rawPath);
+      final resolvedPath = fileUri?.scheme == 'content'
+          ? await const MethodChannel('com.pulse/media').invokeMethod<String>(
+              'copyForCast', {'uri': rawPath})
+          : fileUri?.scheme == 'file'
+              ? fileUri!.toFilePath()
+              : rawPath;
+      if (resolvedPath == null || resolvedPath.isEmpty) {
+        throw StateError('Could not prepare this local track for casting.');
+      }
+      final file = File(resolvedPath);
       if (!await file.exists()) {
         response.statusCode = HttpStatus.notFound;
         await response.close();
