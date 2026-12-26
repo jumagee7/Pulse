@@ -905,7 +905,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     }
 
     final selectedTrack = currentTrack;
-    await GoogleCastDiscoveryManager.instance.startDiscovery(activeScan: true);
+    await GoogleCastDiscoveryManager.instance.startDiscovery();
     try {
       await showModalBottomSheet<void>(
       context: context,
