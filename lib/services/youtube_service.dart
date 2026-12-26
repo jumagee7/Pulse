@@ -191,7 +191,7 @@ class YoutubeService {
         response.contentLength >= 0 ? response.contentLength : null;
     if (contentRange != null) {
       final match =
-          RegExp(r'bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)')
+          RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)')
               .firstMatch(contentRange);
       if (match != null) {
         final rangeStart = int.tryParse(match[1]!);
