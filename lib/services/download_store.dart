@@ -526,6 +526,12 @@ class DownloadStore extends ChangeNotifier {
     _totalBytes[videoId] = total;
     _recordDiagnostic('[PulseDownload][$videoId] chunk transfer format=$extension totalBytes=$total chunkSize=$chunkSize concurrency=$concurrency');
 
+    // Create the sparse destination exactly once. Opening it with writeOnly
+    // inside each worker truncates the whole file, destroying other chunks.
+    final destination = await partialFile.open(mode: FileMode.writeOnly);
+    await destination.truncate(total);
+    await destination.close();
+
     final ranges = <(int, int)>[];
     for (var start = resumeOffset; start < total; start += chunkSize) {
       ranges.add((start, (start + chunkSize - 1).clamp(0, total - 1)));
@@ -549,7 +555,8 @@ class DownloadStore extends ChangeNotifier {
               await response.stream.drain<void>();
               throw HttpException('Invalid chunk length for bytes $start-$end.');
             }
-            file = await partialFile.open(mode: FileMode.writeOnly);
+            // Preserve the preallocated file and all other workers' ranges.
+            file = await partialFile.open(mode: FileMode.writeOnlyExisting);
             await file.setPosition(start);
             var received = 0;
             await for (final data in response.stream) {
