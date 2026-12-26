@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -88,11 +89,34 @@ class PulseAudioHandler extends BaseAudioHandler
     final generation = ++_metadataPublishGeneration;
     final fallback = track.toMediaItem().copyWith(duration: duration);
     try {
-      final artwork = await MediaCatalog().loadArtwork(
-        track.artworkUri,
-        mediaUri: track.path,
-        preferExactArtwork: true,
-      );
+      Uint8List? artwork;
+
+      // Downloaded tracks have a per-track artwork sidecar. The library rows
+      // display this exact file directly, so use it as the source of truth for
+      // Now Playing and the Android notification too. Do not let an embedded
+      // MP4 cover (or a shared MediaStore album cover) override that sidecar.
+      final artworkUri = track.artworkUri;
+      if (artworkUri?.startsWith('file://') == true) {
+        try {
+          final sidecar = File(Uri.parse(artworkUri!).toFilePath());
+          if (await sidecar.exists()) {
+            artwork = await sidecar.readAsBytes();
+          }
+        } catch (error) {
+          _logDiagnostic(
+            'downloaded artwork sidecar read failed for ${track.id}: $error',
+          );
+        }
+      }
+
+      if (generation != _metadataPublishGeneration) return;
+      if (artwork == null || artwork.isEmpty) {
+        artwork = await MediaCatalog().loadArtwork(
+          track.artworkUri,
+          mediaUri: track.path,
+          preferExactArtwork: true,
+        );
+      }
       if (generation != _metadataPublishGeneration) return;
       if (artwork != null && artwork.isNotEmpty) {
         final directory = Directory(
