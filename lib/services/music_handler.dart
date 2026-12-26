@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart';
 import '../models/track.dart';
 import 'download_store.dart';
 import 'media_catalog.dart';
+import 'cast_service.dart';
 import 'youtube_service.dart';
 
 class PulseAudioHandler extends BaseAudioHandler
@@ -116,6 +117,13 @@ class PulseAudioHandler extends BaseAudioHandler
 
     _tracks = List.unmodifiable(tracks);
     queue.add(_tracks.map((track) => track.toMediaItem()).toList());
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.castQueue(
+        _tracks, initialIndex, this,
+        startPosition: Duration.zero,
+      );
+      return;
+    }
     await _player.setAudioSources(
       _tracks.map(_audioSourceFor).toList(),
       initialIndex: initialIndex,
@@ -287,10 +295,22 @@ class PulseAudioHandler extends BaseAudioHandler
   }
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.playOnCast();
+      return;
+    }
+    await _player.play();
+  }
 
   @override
-  Future<void> pause() => _player.pause();
+  Future<void> pause() async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.pauseOnCast();
+      return;
+    }
+    await _player.pause();
+  }
 
   @override
   Future<void> stop() async {
@@ -299,15 +319,29 @@ class PulseAudioHandler extends BaseAudioHandler
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.seekOnCast(position);
+      return;
+    }
+    await _player.seek(position);
+  }
 
   @override
   Future<void> skipToNext() async {
-    if (_player.hasNext) await _player.seekToNext();
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.skipNext(this);
+    } else if (_player.hasNext) {
+      await _player.seekToNext();
+    }
   }
 
   @override
   Future<void> skipToPrevious() async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.skipPrevious(this);
+      return;
+    }
     if (_player.position > const Duration(seconds: 3)) {
       await _player.seek(Duration.zero);
     } else if (_player.hasPrevious) {
@@ -318,6 +352,13 @@ class PulseAudioHandler extends BaseAudioHandler
   @override
   Future<void> skipToQueueItem(int index) async {
     if (index < 0 || index >= _tracks.length) return;
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.castQueue(
+        _tracks, index, this,
+        startPosition: Duration.zero,
+      );
+      return;
+    }
     await _player.seek(Duration.zero, index: index);
     await _player.play();
   }
