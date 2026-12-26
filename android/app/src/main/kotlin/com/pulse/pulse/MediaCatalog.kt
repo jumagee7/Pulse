@@ -75,10 +75,18 @@ object MediaCatalog {
     }
 
     private fun embeddedArtwork(context: Context, mediaUri: String?): ByteArray? {
-        val uri = mediaUri?.let(Uri::parse) ?: return null
+        val raw = mediaUri?.takeIf { it.isNotBlank() } ?: return null
+        val uri = Uri.parse(raw)
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, uri)
+            // DownloadStore keeps its audio files in the app's private
+            // downloads directory, represented as an absolute filesystem
+            // path. MediaStore library entries arrive as content:// URIs.
+            if (uri.scheme == null) {
+                retriever.setDataSource(raw)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
             retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
         } catch (error: Exception) {
             null
