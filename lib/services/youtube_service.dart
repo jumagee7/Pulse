@@ -266,7 +266,7 @@ class YoutubeService {
     final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
     final match = contentRange == null
         ? null
-        : RegExp(r'bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)').firstMatch(contentRange);
+        : RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)').firstMatch(contentRange);
     if (match == null ||
         int.tryParse(match[1]!) != start ||
         int.tryParse(match[2]!) != end) {
