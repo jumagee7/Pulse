@@ -37,7 +37,9 @@ class GitHubUpdater {
       ..set(HttpHeaders.userAgentHeader, _userAgent);
     final response = await request.close().timeout(const Duration(seconds: 25));
     final body = await utf8.decoder.bind(response).join();
-    if (response.statusCode == HttpStatus.notFound) {\n      throw HttpException('No official GitHub release has been published yet.');\n    }
+    if (response.statusCode == HttpStatus.notFound) {
+      throw HttpException('No official GitHub release has been published yet.');
+    }
     if (response.statusCode != HttpStatus.ok) {
       throw HttpException('GitHub returned HTTP ${response.statusCode}.');
     }
@@ -45,7 +47,7 @@ class GitHubUpdater {
     final release = jsonDecode(body) as Map<String, dynamic>;
     if (release['draft'] == true || release['prerelease'] == true) return null;
     final tag = release['tag_name'] as String? ?? '';
-    final buildMatch = RegExp(r'-build(\d+).firstMatch(tag);
+    final buildMatch = RegExp(r'-build(\d+)$').firstMatch(tag);
     if (buildMatch == null) {
       throw const FormatException('The latest GitHub release has no build number in its tag.');
     }
