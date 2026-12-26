@@ -929,9 +929,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
               const SizedBox(height: 18),
               Row(
                 children: [
-                  const Icon(Icons.cast_rounded, color: pulseRed),
+                  Icon(Icons.cast_rounded, color: pulseRed),
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Cast to a device',
                       style: TextStyle(
@@ -991,7 +991,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
                         final device = devices[index];
                         return ListTile(
                           contentPadding: EdgeInsets.zero,
-                          leading: const CircleAvatar(
+                          leading: CircleAvatar(
                             backgroundColor: pulseRaised,
                             child: Icon(Icons.tv_rounded, color: pulseRed),
                           ),
