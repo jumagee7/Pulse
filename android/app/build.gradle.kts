@@ -23,20 +23,45 @@ android {
         versionName = flutter.versionName
     }
 
+    val pulseKeystorePath = System.getenv("PULSE_KEYSTORE_PATH")
+    val pulseKeystorePassword = System.getenv("PULSE_KEYSTORE_PASSWORD")
+    val pulseKeyAlias = System.getenv("PULSE_KEY_ALIAS")
+    val pulseKeyPassword = System.getenv("PULSE_KEY_PASSWORD")
+
+    if (
+        !pulseKeystorePath.isNullOrBlank() &&
+        !pulseKeystorePassword.isNullOrBlank() &&
+        !pulseKeyAlias.isNullOrBlank() &&
+        !pulseKeyPassword.isNullOrBlank()
+    ) {
+        signingConfigs.create("pulseRelease") {
+            storeFile = file(pulseKeystorePath)
+            storePassword = pulseKeystorePassword
+            keyAlias = pulseKeyAlias
+            keyPassword = pulseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            // Apply Android-specific R8 rules for optional desktop-only library references.
+            // Release builds use a persistent signing key when configured.
+            // Debug signing remains available only for PR/CI validation builds.
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (signingConfigs.findByName("pulseRelease") != null) {
+                signingConfigs.getByName("pulseRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
 
 dependencies {
     implementation("androidx.media:media:1.7.0")
+    implementation("androidx.core:core:1.15.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }
 
