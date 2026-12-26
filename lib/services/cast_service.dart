@@ -22,6 +22,7 @@ class PulseCastService {
   final Map<String, String> _preparedFiles = {};
   PulseAudioHandler? _handler;
   StreamSubscription<dynamic>? _mediaStatusSubscription;
+  Timer? _remotePositionTimer;
 
   bool get isConnected => GoogleCastSessionManager.instance.connectionState == GoogleCastConnectState.connected;
 
@@ -142,7 +143,9 @@ class PulseCastService {
 
   void _watchRemoteMedia(PulseAudioHandler handler) {
     _mediaStatusSubscription?.cancel();
-    _mediaStatusSubscription = GoogleCastRemoteMediaClient.instance.mediaStatusStream.listen((status) {
+    _remotePositionTimer?.cancel();
+
+    void publishRemoteState(dynamic status) {
       final contentId = status?.mediaInformation?.contentId;
       final track = contentId == null ? null : _tracksById[contentId];
       if (track != null && handler.mediaItem.value?.id != track.id) {
@@ -156,7 +159,26 @@ class PulseCastService {
         position: GoogleCastRemoteMediaClient.instance.playerPosition,
         queueIndex: index != null && index >= 0 ? index : null,
       );
-    });
+    }
+
+    _mediaStatusSubscription =
+        GoogleCastRemoteMediaClient.instance.mediaStatusStream.listen(
+      publishRemoteState,
+    );
+
+    // Cast position streams are not guaranteed to emit at a steady cadence
+    // on every receiver. Publish a regular snapshot to AudioService so the
+    // phone's Now Playing UI, notification and lock-screen controls stay live.
+    _remotePositionTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) {
+        if (!isConnected) return;
+        publishRemoteState(
+          GoogleCastRemoteMediaClient.instance.mediaStatus,
+        );
+      },
+    );
+    publishRemoteState(GoogleCastRemoteMediaClient.instance.mediaStatus);
   }
   /// Starts or resumes playback on the currently connected receiver.
   Future<void> playOnCast(PulseAudioHandler handler) async {
@@ -464,6 +486,8 @@ class PulseCastService {
     }
     await _mediaStatusSubscription?.cancel();
     _mediaStatusSubscription = null;
+    _remotePositionTimer?.cancel();
+    _remotePositionTimer = null;
     _tracksById.clear();
     _handler = null;
   }
@@ -471,6 +495,8 @@ class PulseCastService {
   Future<void> dispose() async {
     await _mediaStatusSubscription?.cancel();
     _mediaStatusSubscription = null;
+    _remotePositionTimer?.cancel();
+    _remotePositionTimer = null;
     await _server?.close(force: true);
     _server = null;
     _http?.close(force: true);
