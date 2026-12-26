@@ -249,8 +249,8 @@ class MainActivity : AudioServiceActivity() {
     ): String {
         val source = File(sourcePath)
         require(source.isFile && source.length() > 0) { "Downloaded audio file is missing or empty." }
-        val safeTitle = title.replace(Regex("[\\\\/:*?\\"<>|]"), "_").trim().ifBlank { "Unknown title" }
-        val safeArtist = artist.replace(Regex("[\\\\/:*?\\"<>|]"), "_").trim().ifBlank { "Unknown artist" }
+        val safeTitle = title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifBlank { "Unknown title" }
+        val safeArtist = artist.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifBlank { "Unknown artist" }
         val extension = if (mimeType.contains("webm", ignoreCase = true)) "webm" else "m4a"
         val displayName = "$safeTitle - $safeArtist [$videoId].$extension"
 
