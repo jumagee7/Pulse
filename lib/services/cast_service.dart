@@ -144,7 +144,7 @@ class PulseCastService {
       if (contentId == null) return;
       final track = _tracksById[contentId];
       if (track == null || handler.mediaItem.value?.id == track.id) return;
-      handler.mediaItem.add(track.toMediaItem());
+      unawaited(handler.publishTrackMetadata(track));
     });
   }
   Future<void> togglePlayback(PulseAudioHandler handler) async {
