@@ -745,6 +745,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                                     _castPosition = Duration.zero;
                                   });
                                   _startCastPositionUpdates();
+                                  _scheduleControlsHide();
                                 }
                                 if (sheetContext.mounted) Navigator.pop(sheetContext);
                               } catch (error) {
@@ -781,6 +782,9 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
           _castPosition =
               GoogleCastRemoteMediaClient.instance.playerPosition;
         });
+        if (_castPosition > Duration.zero) {
+          widget.onPositionChanged(_castPosition);
+        }
       },
     );
   }
