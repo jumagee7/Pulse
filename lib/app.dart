@@ -2074,7 +2074,7 @@ class _ThemeSheet extends StatelessWidget {
                       Semantics(
                         button: true,
                         selected: pulseThemePalette.accentIndex == index,
-                        label: 'Theme color ${index + 1}',
+                        label: pulseThemeColorNames[index],
                         child: InkWell(
                           onTap: () => unawaited(onSelectAccent(index)),
                           customBorder: const CircleBorder(),
