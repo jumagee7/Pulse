@@ -1007,7 +1007,14 @@ class _PulseAppShellState extends State<_PulseAppShell>
                           onTap: () async {
                             try {
                               await GoogleCastSessionManager.instance.startSessionWithDevice(device);
-                              await PulseCastService.instance.castTrack(selectedTrack, widget.handler);
+                              final queue = widget.handler.queuedTracks;
+                              final queueIndex = widget.handler.currentIndex ??
+                                  queue.indexWhere((track) => track.id == selectedTrack.id);
+                              await PulseCastService.instance.castQueue(
+                                queue.isEmpty ? [selectedTrack] : queue,
+                                queue.isEmpty ? 0 : (queueIndex < 0 ? 0 : queueIndex),
+                                widget.handler,
+                              );
                               if (sheetContext.mounted) Navigator.pop(sheetContext);
                               if (mounted) _showMessage('Casting to ${device.friendlyName}.');
                             } catch (error) {
@@ -1711,6 +1718,10 @@ class _PulseAppShellState extends State<_PulseAppShell>
           _tab = _nowPlayingReturnTab;
         }),
         onCast: _showCastDevices,
+        onTogglePlayback: () => PulseCastService.instance.togglePlayback(widget.handler),
+        onSeek: (position) => PulseCastService.instance.seek(position, widget.handler),
+        onSkipNext: () => PulseCastService.instance.skipNext(widget.handler),
+        onSkipPrevious: () => PulseCastService.instance.skipPrevious(widget.handler),
         lyricsService: _lyricsService,
       ),
       VideosScreen(
