@@ -20,6 +20,7 @@ class PulseCastService {
   final Map<String, Track> _tracksById = {};
   final Map<String, String> _preparedFiles = {};
   PulseAudioHandler? _handler;
+  StreamSubscription<dynamic>? _mediaStatusSubscription;
 
   bool get isConnected => GoogleCastSessionManager.instance.connectionState == GoogleCastConnectState.connected;
 
@@ -31,7 +32,6 @@ class PulseCastService {
         stopCastingOnAppTerminated: false,
       ),
     );
-    GoogleCastDiscoveryManager.instance.startDiscovery();
   }
 
   Future<void> castTrack(Track track, PulseAudioHandler handler) =>
