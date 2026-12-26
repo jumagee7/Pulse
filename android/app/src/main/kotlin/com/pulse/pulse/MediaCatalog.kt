@@ -35,9 +35,12 @@ object MediaCatalog {
         preferExactArtwork: Boolean,
     ): ByteArray? {
         if (preferExactArtwork) {
+            // Do not use MediaStore thumbnails here: Android commonly
+            // supplies the shared album cover for every track in an album.
+            // Exact mode must return only artwork embedded in this audio file.
             embeddedArtwork(context, mediaUri)?.let { scaledArtwork(it) }
                 ?.let { return it }
-            thumbnailArtwork(context, mediaUri)?.let { return it }
+            return null
         }
         albumArtBytes(context, artworkUri)?.let { scaledArtwork(it) }
             ?.let { return it }

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/track.dart';
 import 'youtube_service.dart';
+import 'mp4_tagger.dart';
 
 /// A persisted record of one downloaded track.
 class _DownloadEntry {
@@ -363,12 +364,42 @@ class DownloadStore extends ChangeNotifier {
 
       }
 
-      // Both the parallel-chunk and sequential paths converge here. Publish
-      // only after verification and final rename, so every completed download
-      // appears in Android's shared Music/Pulse collection.
+      // Resolve and save the exact YouTube thumbnail before publishing. For
+      // M4A, also write the cover and text tags into the audio container itself.
+      final artwork = await artworkFuture;
+      if (artwork != null) {
+        artworkPath = await _saveArtwork(
+          videoId,
+          artwork.bytes,
+          artwork.extension,
+        );
+      }
       final completedAudioFile = audioFile!;
+      if (completedAudioFile.path.toLowerCase().endsWith('.m4a')) {
+        try {
+          final sourceBytes = await completedAudioFile.readAsBytes();
+          final taggedBytes = Mp4Tagger.embedMetadata(
+            sourceBytes,
+            artwork: artwork?.bytes,
+            title: track.title,
+            artist: track.artist,
+          );
+          if (taggedBytes != null) {
+            await completedAudioFile.writeAsBytes(taggedBytes, flush: true);
+          } else {
+            debugPrint('Pulse download: M4A metadata could not be embedded for $videoId; sidecar artwork retained.');
+          }
+        } catch (error) {
+          debugPrint('Pulse download: M4A metadata embedding failed for $videoId: $error');
+        }
+      } else {
+        debugPrint('Pulse download: artwork retained as sidecar for WebM track $videoId; WebM attachment embedding is not supported by this tagger.');
+      }
+
+      // Publish only after metadata embedding, so MediaStore receives the
+      // tagged audio file rather than the untagged source.
       if (Platform.isAndroid) {
-        final mimeType = completedAudioFile.path.endsWith('.webm')
+        final mimeType = completedAudioFile.path.toLowerCase().endsWith('.webm')
             ? 'audio/webm'
             : 'audio/mp4';
         await const MethodChannel('com.pulse/media').invokeMethod<String>(
@@ -383,23 +414,13 @@ class DownloadStore extends ChangeNotifier {
         );
       }
 
-      // Artwork is optional and deliberately happens after audio is safe.
-      final artwork = await artworkFuture;
-      if (artwork != null) {
-        artworkPath = await _saveArtwork(
-          videoId,
-          artwork.bytes,
-          artwork.extension,
-        );
-      }
-
       _entries[videoId] = _DownloadEntry(
         title: track.title,
         artist: track.artist,
         durationMs: track.durationMs,
         path: audioFile.path,
         artworkPath: artworkPath,
-        artworkUri: track.artworkUri,
+        artworkUri: artworkPath != null ? 'file://$artworkPath' : track.artworkUri,
         downloadedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await _persist();
