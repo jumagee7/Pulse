@@ -232,6 +232,60 @@ class YoutubeService {
     );
   }
 
+  /// Opens one verified byte range for the offline downloader.
+  /// Throws UnsupportedError when the origin ignores Range so callers can
+  /// safely fall back to a normal sequential transfer.
+  Future<StreamAudioResponse> openDownloadRange(
+    String videoId,
+    int start,
+    int end,
+  ) async {
+    if (start < 0 || end < start) {
+      throw ArgumentError('Invalid download byte range.');
+    }
+    var stream = await _resolveAudioStream(videoId);
+    var response = await _sendRangeRequest(stream.uri, start, end);
+    if (response.statusCode == HttpStatus.forbidden ||
+        response.statusCode == HttpStatus.gone) {
+      final status = response.statusCode;
+      await response.drain<void>();
+      _audioCache.remove(videoId);
+      stream = await _resolveAudioStream(videoId);
+      response = await _sendRangeRequest(stream.uri, start, end);
+      _logDiagnostic('download range refreshed $videoId after HTTP $status; retry HTTP ${response.statusCode}');
+    }
+    if (response.statusCode == HttpStatus.ok) {
+      await response.drain<void>();
+      throw UnsupportedError('The audio origin does not support byte ranges.');
+    }
+    if (response.statusCode != HttpStatus.partialContent) {
+      final status = response.statusCode;
+      await response.drain<void>();
+      throw HttpException('Download range failed with HTTP $status.', uri: stream.uri);
+    }
+    final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
+    final match = contentRange == null
+        ? null
+        : RegExp(r'bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)').firstMatch(contentRange);
+    if (match == null ||
+        int.tryParse(match[1]!) != start ||
+        int.tryParse(match[2]!) != end) {
+      await response.drain<void>();
+      throw HttpException('The server returned an invalid byte range.', uri: stream.uri);
+    }
+    final sourceLength = match[3] == '*' ? null : int.tryParse(match[3]!);
+    final contentLength = response.contentLength >= 0
+        ? response.contentLength
+        : end - start + 1;
+    return StreamAudioResponse(
+      sourceLength: sourceLength,
+      contentLength: contentLength,
+      offset: start,
+      stream: response,
+      contentType: stream.mimeType,
+    );
+  }
+
   Future<HttpClientResponse> _sendRangeRequest(
     Uri uri,
     int? start,
