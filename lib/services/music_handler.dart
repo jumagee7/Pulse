@@ -297,7 +297,7 @@ class PulseAudioHandler extends BaseAudioHandler
   @override
   Future<void> play() async {
     if (PulseCastService.instance.isConnected) {
-      await PulseCastService.instance.playOnCast();
+      await PulseCastService.instance.playOnCast(this);
       return;
     }
     await _player.play();
