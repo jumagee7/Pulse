@@ -25,6 +25,7 @@ import 'services/media_catalog.dart';
 import 'services/music_handler.dart';
 import 'services/youtube_music_recommendations.dart';
 import 'widgets/pulse_widgets.dart';
+import 'widgets/pulse_splash.dart';
 
 class PulseApp extends StatelessWidget {
   const PulseApp({super.key, required this.handler});
@@ -38,7 +39,13 @@ class PulseApp extends StatelessWidget {
       title: 'Pulse',
       debugShowCheckedModeBanner: false,
       theme: pulseTheme(),
-      home: _PulseAppShell(handler: handler),
+      home: Stack(
+        fit: StackFit.expand,
+        children: [
+          _PulseAppShell(handler: handler),
+          const _PulseAnimatedSplash(),
+        ],
+      ),
     ),
   );
 }
