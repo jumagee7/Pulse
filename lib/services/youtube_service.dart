@@ -255,7 +255,9 @@ class YoutubeService {
       _logDiagnostic('download range refreshed $videoId after HTTP $status; retry HTTP ${response.statusCode}');
     }
     if (response.statusCode == HttpStatus.ok) {
-      await response.drain<void>();
+      // Cancel rather than drain: some CDNs ignore Range and would otherwise
+      // make this one-byte capability probe download the entire song.
+      await response.listen((_) {}).cancel();
       throw UnsupportedError('The audio origin does not support byte ranges.');
     }
     if (response.statusCode != HttpStatus.partialContent) {
@@ -270,7 +272,7 @@ class YoutubeService {
     if (match == null ||
         int.tryParse(match[1]!) != start ||
         int.tryParse(match[2]!) != end) {
-      await response.drain<void>();
+      await response.listen((_) {}).cancel();
       throw HttpException('The server returned an invalid byte range.', uri: stream.uri);
     }
     final sourceLength = match[3] == '*' ? null : int.tryParse(match[3]!);
