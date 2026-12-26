@@ -159,7 +159,14 @@ class PulseCastService {
       type: InternetAddressType.IPv4,
       includeLoopback: false,
     );
-    final addresses = interfaces
+    final wifiInterfaces = interfaces.where((interface) {
+      final name = interface.name.toLowerCase();
+      return name.contains('wlan') || name.contains('wifi');
+    }).toList();
+    final preferredInterfaces = wifiInterfaces.isNotEmpty
+        ? wifiInterfaces
+        : interfaces;
+    final addresses = preferredInterfaces
         .expand((interface) => interface.addresses)
         .where((address) => !address.isLoopback)
         .toList();
