@@ -250,20 +250,19 @@ class PulseCastService {
   /// Starts or resumes playback on the currently connected receiver.
   Future<void> playOnCast(PulseAudioHandler handler) async {
     if (!isConnected) return;
-    final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
-        ?.mediaInformation?.contentId;
-    // A connected receiver may not have received a queue yet. In that case,
-    // Play should hand the phone's current queue to the receiver, not issue a
-    // play command against an empty Cast session.
+    final status = GoogleCastRemoteMediaClient.instance.mediaStatus;
+    final remoteId = status?.mediaInformation?.contentId;
+    final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+    // A stopped receiver needs media loaded again; Play alone cannot restart
+    // a Cast session whose player state has returned to IDLE.
     if (_activeVideoId != null) {
-      if (remoteId == _activeVideoId) {
+      final video = _videosById[_activeVideoId];
+      if (remoteId == _activeVideoId &&
+          status?.playerState != CastMediaPlayerState.idle) {
         await GoogleCastRemoteMediaClient.instance.play();
-      } else {
-        final video = _videosById[_activeVideoId];
-        if (video != null) {
-          await castVideo(video, handler);
-          return;
-        }
+      } else if (video != null) {
+        await castVideo(video, handler, startPosition: remotePosition);
+        return;
       }
       handler.publishCastPlaybackState(
         playing: true,
@@ -271,13 +270,14 @@ class PulseCastService {
       );
       return;
     }
-    if (_tracksById.isEmpty || remoteId == null) {
+    if (_tracksById.isEmpty || remoteId == null ||
+        status?.playerState == CastMediaPlayerState.idle) {
       final tracks = handler.queuedTracks;
       final index = handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0;
       if (tracks.isNotEmpty && index >= 0 && index < tracks.length) {
         await castQueue(
           tracks, index, handler,
-          startPosition: handler.player.position,
+          startPosition: remoteId == null ? handler.player.position : remotePosition,
         );
       }
       return;
