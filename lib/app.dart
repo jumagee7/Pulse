@@ -708,10 +708,21 @@ class _PulseAppShellState extends State<_PulseAppShell>
       final index = actualQueue.indexWhere(
         (candidate) => candidate.id == track.id,
       );
+
+      // A one-track queue means the listener selected an individual song.
+      // In that case Pulse owns queue generation and must restore its radio
+      // extender (Discover may previously have installed its endless-feed
+      // extender or cleared the callback). Curated feed playback keeps its
+      // feed-specific extender.
+      final isSingleSongRadio = actualQueue.length == 1 && track.videoId != null;
+      if (isSingleSongRadio) {
+        widget.handler.setQueueExtender(_extendOnlineQueue);
+      }
+
       await widget.handler.playTracks(actualQueue, index < 0 ? 0 : index);
       // Start building song radio immediately after playback begins. The
       // recommendation request runs in the background and never delays audio.
-      if (track.videoId != null && mounted && generation == _onlineQueueGeneration) {
+      if (isSingleSongRadio && mounted && generation == _onlineQueueGeneration) {
         unawaited(_extendOnlineQueue());
       }
     } on PlayerException catch (error) {
