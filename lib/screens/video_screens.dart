@@ -794,7 +794,9 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   Future<void> _resumeLocalAfterCast() async {
     if (!_castActive || _returningFromCast) return;
     _returningFromCast = true;
-    final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+    final remotePosition = PulseCastService.instance.isConnected
+        ? GoogleCastRemoteMediaClient.instance.playerPosition
+        : PulseCastService.instance.lastRemotePosition;
     try {
       await PulseCastService.instance.disconnect();
       if (!mounted) return;
