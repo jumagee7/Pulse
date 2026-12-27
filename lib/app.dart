@@ -621,14 +621,14 @@ class _PulseAppShellState extends State<_PulseAppShell>
     Set<String> artistTokens(String raw) {
       final normalized = raw
           .toLowerCase()
-          .replaceAll(RegExp(r'\\b(feat\\.?|ft\\.?|featuring|with)\\b'), ',')
-          .replaceAll(RegExp(r'\\s+(x|&|and)\\s+'), ',')
+          .replaceAll(RegExp(r'\b(feat\.?|ft\.?|featuring|with)\b'), ',')
+          .replaceAll(RegExp(r'\s+(x|&|and)\s+'), ',')
           .replaceAll(RegExp(r'[,;/|]+'), ' ');
       return normalized
           .split(RegExp(r'[^a-z0-9]+'))
           .where((token) =>
               token.length >= 3 &&
-              !const {'the', 'official', 'audio', 'video', 'music'}.contains(token))
+              !const {'the', 'official', 'audio', 'video', 'music', 'youtube'}.contains(token))
           .toSet();
     }
 
