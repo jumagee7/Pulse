@@ -23,6 +23,70 @@ class YoutubeMusicRecommendations {
     int limit = 20,
   }) async {
     if (videoId.trim().isEmpty) return const [];
+
+    final tracks = <Track>[];
+    final seen = <String>{videoId};
+    final visitedEndpoints = <String>{};
+    var endpoint = <String, dynamic>{
+      'videoId': videoId,
+      'playlistId': 'RDAMVM$videoId',
+    };
+
+    // YouTube Music's first response is only the initial radio page. Its
+    // automix preview contains a watchPlaylistEndpoint for the next
+    // recommendation mix. Follow those endpoints so the queue is built from
+    // the selected song's evolving radio, rather than one short panel.
+    for (var page = 0; page < 4 && tracks.length < limit; page++) {
+      final signature = [
+        endpoint['videoId'] ?? '',
+        endpoint['playlistId'] ?? '',
+        endpoint['playlistSetVideoId'] ?? '',
+        endpoint['index'] ?? '',
+        endpoint['params'] ?? '',
+      ].join('|');
+      if (!visitedEndpoints.add(signature)) break;
+
+      final decoded = await _requestNext(endpoint);
+      _visit(decoded, (renderer) {
+        if (tracks.length >= limit) return;
+        final id = renderer['videoId'] as String?;
+        if (id == null || id.isEmpty || !seen.add(id)) return;
+
+        final title = _runsText(renderer['title']) ??
+            _simpleText(renderer['title']);
+        if (title == null || title.trim().isEmpty) return;
+        final artist = _runsText(renderer['shortBylineText']) ??
+            _runsText(renderer['longBylineText']) ??
+            _simpleText(renderer['shortBylineText']) ??
+            'YouTube Music';
+        final duration = _durationMs(
+          _simpleText(renderer['lengthText']) ??
+              _runsText(renderer['lengthText']),
+        );
+        final artwork = _thumbnail(renderer['thumbnail']);
+        tracks.add(Track(
+          id: 'yt:$id',
+          title: title.trim(),
+          artist: artist.trim(),
+          path: 'https://www.youtube.com/watch?v=$id',
+          durationMs: duration,
+          artworkUri: artwork,
+          videoId: id,
+        ));
+      });
+
+      if (tracks.length >= limit) break;
+      final automixEndpoint = _findAutomixEndpoint(decoded);
+      if (automixEndpoint == null) break;
+      endpoint = automixEndpoint;
+    }
+
+    return tracks;
+  }
+
+  Future<Map<String, dynamic>> _requestNext(
+    Map<String, dynamic> endpoint,
+  ) async {
     final request = await _http.postUrl(Uri.parse(_endpoint))
         .timeout(const Duration(seconds: 12));
     request.headers
@@ -31,9 +95,8 @@ class YoutubeMusicRecommendations {
       ..set('Origin', 'https://music.youtube.com')
       ..set(HttpHeaders.refererHeader, 'https://music.youtube.com/')
       ..set(HttpHeaders.userAgentHeader, 'com.google.android.youtube/20.10.38');
-    request.write(jsonEncode({
-      'videoId': videoId,
-      'playlistId': 'RDAMVM$videoId',
+
+    final payload = <String, dynamic>{
       'context': {
         'client': {
           'clientName': 'WEB_REMIX',
@@ -42,7 +105,18 @@ class YoutubeMusicRecommendations {
           'gl': 'US',
         },
       },
-    }));
+    };
+    for (final key in const [
+      'videoId',
+      'playlistId',
+      'playlistSetVideoId',
+      'index',
+      'params',
+    ]) {
+      final value = endpoint[key];
+      if (value != null) payload[key] = value;
+    }
+    request.write(jsonEncode(payload));
 
     final response = await request.close()
         .timeout(const Duration(seconds: 12));
@@ -58,37 +132,38 @@ class YoutubeMusicRecommendations {
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Invalid YouTube Music response.');
     }
+    return decoded;
+  }
 
-    final tracks = <Track>[];
-    final seen = <String>{videoId};
-    _visit(decoded, (renderer) {
-      if (tracks.length >= limit) return;
-      final id = renderer['videoId'] as String?;
-      if (id == null || id.isEmpty || !seen.add(id)) return;
-
-      final title = _runsText(renderer['title']) ??
-          _simpleText(renderer['title']);
-      if (title == null || title.trim().isEmpty) return;
-      final artist = _runsText(renderer['shortBylineText']) ??
-          _runsText(renderer['longBylineText']) ??
-          _simpleText(renderer['shortBylineText']) ??
-          'YouTube Music';
-      final duration = _durationMs(
-        _simpleText(renderer['lengthText']) ??
-            _runsText(renderer['lengthText']),
-      );
-      final artwork = _thumbnail(renderer['thumbnail']);
-      tracks.add(Track(
-        id: 'yt:$id',
-        title: title.trim(),
-        artist: artist.trim(),
-        path: 'https://www.youtube.com/watch?v=$id',
-        durationMs: duration,
-        artworkUri: artwork,
-        videoId: id,
-      ));
-    });
-    return tracks;
+  Map<String, dynamic>? _findAutomixEndpoint(Object? value) {
+    if (value is Map<String, dynamic>) {
+      final preview = value['automixPreviewVideoRenderer'];
+      if (preview is Map<String, dynamic>) {
+        final content = preview['content'];
+        if (content is Map<String, dynamic>) {
+          final automix = content['automixPlaylistVideoRenderer'];
+          if (automix is Map<String, dynamic>) {
+            final navigation = automix['navigationEndpoint'];
+            if (navigation is Map<String, dynamic>) {
+              final watch = navigation['watchPlaylistEndpoint'];
+              if (watch is Map<String, dynamic>) {
+                return Map<String, dynamic>.from(watch);
+              }
+            }
+          }
+        }
+      }
+      for (final child in value.values) {
+        final found = _findAutomixEndpoint(child);
+        if (found != null) return found;
+      }
+    } else if (value is List) {
+      for (final child in value) {
+        final found = _findAutomixEndpoint(child);
+        if (found != null) return found;
+      }
+    }
+    return null;
   }
 
   void _visit(Object? value, void Function(Map<String, dynamic>) visit) {
