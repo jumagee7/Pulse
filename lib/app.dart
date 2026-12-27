@@ -91,7 +91,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _showDownloadsOnly = false;
   int _nowPlayingReturnTab = 0;
   int _onlineQueueGeneration = 0;
-  bool _onlineQueueRequestInFlight = false;
+  final Set<int> _onlineQueueRequestsInFlight = <int>{};
   int _lastSavedPositionBucket = -1;
   int _lastVideoPositionBucket = -1;
   String? _loadingError;
@@ -596,108 +596,120 @@ class _PulseAppShellState extends State<_PulseAppShell>
   }
 
   Future<void> _extendOnlineQueue() async {
-    if (_onlineQueueRequestInFlight) return;
-    _onlineQueueRequestInFlight = true;
     final generation = _onlineQueueGeneration;
-    final queued = widget.handler.queuedTracks;
-    final index = widget.handler.currentIndex;
-    if (index == null || index < 0 || index >= queued.length) {
-      _onlineQueueRequestInFlight = false;
-      return;
-    }
-    final current = queued[index];
-    final videoId = current.videoId;
-    if (videoId == null) {
-      _onlineQueueRequestInFlight = false;
-      return;
-    }
+    if (!_onlineQueueRequestsInFlight.add(generation)) return;
 
-    final existingIds = queued.map((track) => track.id).toSet();
-    final additions = <Track>[];
-
-    // YouTube Music often formats the same performer differently across
-    // credits ("Wabe-Gabu", "Wabe-Gabu x Frasha", "Wabe Gabu feat. ...").
-    // Exact byline counting therefore lets near-identical tracks flood radio.
-    Set<String> artistTokens(String raw) {
-      final normalized = raw
-          .toLowerCase()
-          .replaceAll(RegExp(r'\b(feat\.?|ft\.?|featuring|with)\b'), ',')
-          .replaceAll(RegExp(r'\s+(x|&|and)\s+'), ',')
-          .replaceAll(RegExp(r'[,;/|]+'), ' ');
-      return normalized
-          .split(RegExp(r'[^a-z0-9]+'))
-          .where((token) =>
-              token.length >= 3 &&
-              !const {'the', 'official', 'audio', 'video', 'music', 'youtube'}.contains(token))
-          .toSet();
-    }
-
-    final seedArtistTokens = artistTokens(current.artist);
-    final queuedArtistTokens = <String>{...seedArtistTokens};
-    for (final track in queued) {
-      queuedArtistTokens.addAll(artistTokens(track.artist));
-    }
-
-    void accept(Track candidate) {
-      final duration = candidate.durationMs;
-      final candidateArtistTokens = artistTokens(candidate.artist);
-      final overlapsSeedArtist = candidateArtistTokens.any(
-        seedArtistTokens.contains,
-      );
-      final overlapsExistingArtists = candidateArtistTokens.any(
-        queuedArtistTokens.contains,
-      );
-      if (existingIds.contains(candidate.id) ||
-          additions.any((track) => track.id == candidate.id) ||
-          duration < 45000 ||
-          duration > const Duration(minutes: 15).inMilliseconds ||
-          candidateArtistTokens.isEmpty ||
-          overlapsSeedArtist ||
-          overlapsExistingArtists) {
-        return;
-      }
-      additions.add(candidate);
-      queuedArtistTokens.addAll(candidateArtistTokens);
-    }
-
-    // Radio-only recommendations: never fill an online radio queue with
-    // ordinary search results. If the upstream radio feed is unavailable or
-    // returns too few usable tracks, keep the existing queue and log why.
-    final radio = YoutubeMusicRecommendations();
     try {
-      final recommendations = await radio.radioForVideo(videoId, limit: 40);
-      for (final candidate in recommendations) {
-        accept(candidate);
-        if (additions.length >= 10) break;
-      }
-      _logDiagnosticEvent(
-        'track radio for "${current.title}" by "${current.artist}" returned '
-        '${recommendations.length}; accepted ${additions.length} after artist-overlap filtering',
-      );
-    } catch (error) {
-      _logDiagnosticEvent(
-        'track radio failed for "${current.title}": $error',
-      );
-    } finally {
-      radio.close();
-    }
+      final queued = widget.handler.queuedTracks;
+      final index = widget.handler.currentIndex;
+      if (index == null || index < 0 || index >= queued.length) return;
+      final current = queued[index];
+      final videoId = current.videoId;
+      if (videoId == null) return;
 
-    final latestQueue = widget.handler.queuedTracks;
-    final latestIndex = widget.handler.currentIndex;
-    final stillOnSeed = latestIndex != null &&
-        latestIndex >= 0 &&
-        latestIndex < latestQueue.length &&
-        latestQueue[latestIndex].id == current.id;
-    if (additions.isNotEmpty &&
-        mounted &&
-        generation == _onlineQueueGeneration &&
-        stillOnSeed) {
-      await widget.handler.appendToQueue(additions);
-      _logDiagnosticEvent(
-        'online radio added ${additions.length} diverse tracks after "${current.title}"',
-      );
+      final existingIds = queued.map((track) => track.id).toSet();
+      final additions = <Track>[];
+
+      // Normalize collaboration credits so "Artist", "Artist x Guest",
+      // and "Artist feat. Guest" share the same artist identity.
+      Set<String> artistTokens(String raw) {
+        final normalized = raw
+            .toLowerCase()
+            .replaceAll(RegExp(r'\b(feat\.?|ft\.?|featuring|with)\b'), ',')
+            .replaceAll(RegExp(r'\s+(x|&|and)\s+'), ',')
+            .replaceAll(RegExp(r'[,;/|]+'), ' ');
+        return normalized
+            .split(RegExp(r'[^a-z0-9]+'))
+            .where((token) =>
+                token.length >= 3 &&
+                !const {
+                  'the',
+                  'official',
+                  'audio',
+                  'video',
+                  'music',
+                  'youtube',
+                }.contains(token))
+            .toSet();
+      }
+
+      final seedArtistTokens = artistTokens(current.artist);
+      final queuedArtistTokens = <String>{...seedArtistTokens};
+      for (final track in queued) {
+        queuedArtistTokens.addAll(artistTokens(track.artist));
+      }
+
+      void accept(Track candidate) {
+        final duration = candidate.durationMs;
+        final candidateArtistTokens = artistTokens(candidate.artist);
+        final overlapsSeedArtist = candidateArtistTokens.any(
+          seedArtistTokens.contains,
+        );
+        final overlapsExistingArtists = candidateArtistTokens.any(
+          queuedArtistTokens.contains,
+        );
+        if (existingIds.contains(candidate.id) ||
+            additions.any((track) => track.id == candidate.id) ||
+            duration < 45000 ||
+            duration > const Duration(minutes: 15).inMilliseconds ||
+            candidateArtistTokens.isEmpty ||
+            overlapsSeedArtist ||
+            overlapsExistingArtists) {
+          return;
+        }
+        additions.add(candidate);
+        queuedArtistTokens.addAll(candidateArtistTokens);
+      }
+
+      // Radio-only recommendations: never fill an online radio queue with
+      // ordinary search results. Follow YouTube Music automix pages and keep
+      // only distinct artists so one act and its collaborations cannot flood
+      // the generated queue.
+      final radio = YoutubeMusicRecommendations();
+      List<Track> recommendations = const [];
+      try {
+        recommendations = await radio.radioForVideo(videoId, limit: 40);
+        for (final candidate in recommendations) {
+          accept(candidate);
+          if (additions.length >= 10) break;
+        }
+      } catch (error) {
+        _logDiagnosticEvent(
+          'track radio failed for "${current.title}" by "${current.artist}": $error',
+        );
+      } finally {
+        radio.close();
+      }
+
+      final latestQueue = widget.handler.queuedTracks;
+      final latestIndex = widget.handler.currentIndex;
+      final stillOnSeed = latestIndex != null &&
+          latestIndex >= 0 &&
+          latestIndex < latestQueue.length &&
+          latestQueue[latestIndex].id == current.id;
+      if (additions.isNotEmpty &&
+          mounted &&
+          generation == _onlineQueueGeneration &&
+          stillOnSeed) {
+        await widget.handler.appendToQueue(additions);
+        _logDiagnosticEvent(
+          'song radio for "${current.title}" returned '
+          '${recommendations.length} candidates; added ${additions.length} '
+          'distinct-artist tracks',
+        );
+      } else if (generation == _onlineQueueGeneration &&
+          recommendations.isNotEmpty &&
+          additions.isEmpty) {
+        _logDiagnosticEvent(
+          'song radio for "${current.title}" found no candidates after '
+          'duplicate, duration, and artist-diversity filtering',
+        );
+      }
+    } catch (error) {
+      _logDiagnosticEvent('song radio queue extension failed: $error');
+    } finally {
+      _onlineQueueRequestsInFlight.remove(generation);
     }
-    _onlineQueueRequestInFlight = false;
   }
 
   Future<void> _playTrack(Track track, List<Track> queue) async {
