@@ -90,7 +90,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _showPlaylistsOnly = false;
   bool _showDownloadsOnly = false;
   int _nowPlayingReturnTab = 0;
-  int _queueSearchCursor = 0;
   int _onlineQueueGeneration = 0;
   bool _onlineQueueRequestInFlight = false;
   int _lastSavedPositionBucket = -1;
@@ -639,57 +638,26 @@ class _PulseAppShellState extends State<_PulseAppShell>
       artistCounts[artist] = (artistCounts[artist] ?? 0) + 1;
     }
 
-    // Prefer YouTube Music's own radio generated from the current song.
-    // This endpoint is unofficial, so keep search as a resilient fallback.
+    // Radio-only recommendations: never fill an online radio queue with
+    // ordinary search results. If the upstream radio feed is unavailable or
+    // returns too few usable tracks, keep the existing queue and log why.
     final radio = YoutubeMusicRecommendations();
     try {
-      final recommendations = await radio.radioForVideo(videoId, limit: 24);
+      final recommendations = await radio.radioForVideo(videoId, limit: 40);
       for (final candidate in recommendations) {
         accept(candidate);
         if (additions.length >= 10) break;
       }
       _logDiagnosticEvent(
-        'YouTube Music radio returned ${recommendations.length}; '
-        'accepted ${additions.length} tracks after "${current.title}"',
+        'track radio for "${current.title}" returned '
+        '${recommendations.length}; accepted ${additions.length}',
       );
     } catch (error) {
-      _logDiagnosticEvent('YouTube Music radio failed; using search fallback: $error');
+      _logDiagnosticEvent(
+        'track radio failed for "${current.title}": $error',
+      );
     } finally {
       radio.close();
-    }
-
-    final artist = current.artist.trim();
-    final title = current.title.trim();
-    final queries = <String>[
-      if (artist.isNotEmpty && artist.toLowerCase() != 'youtube')
-        '$artist songs',
-      if (artist.isNotEmpty && title.isNotEmpty)
-        'songs like $title by $artist',
-      if (title.isNotEmpty) '$title similar songs',
-      if (artist.isNotEmpty && artist.toLowerCase() != 'youtube')
-        'best of $artist',
-    ];
-
-    if (additions.length < 6 && queries.isNotEmpty) {
-      final start = _queueSearchCursor++ % queries.length;
-      for (var attempt = 0;
-          attempt < queries.length && additions.length < 10;
-          attempt++) {
-        final query = queries[(start + attempt) % queries.length];
-        try {
-          final results = await widget.handler.youtube.searchTracks(
-            query,
-            limit: 18,
-          );
-          for (final candidate in results) {
-            accept(candidate);
-            if (additions.length >= 10) break;
-          }
-        } catch (error) {
-          _logDiagnosticEvent('queue search "$query" failed: $error');
-        }
-        if (additions.length >= 6) break;
-      }
     }
 
     final latestQueue = widget.handler.queuedTracks;
