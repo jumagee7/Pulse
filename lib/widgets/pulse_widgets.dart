@@ -73,8 +73,8 @@ const pulseThemeColors = <Color>[
 ];
 
 class PulseThemePalette extends ChangeNotifier {
-  int accentIndex = 0;
-  bool blackBackground = false;
+  int accentIndex = 9;
+  bool blackBackground = true;
 
   Color get accent => pulseThemeColors[accentIndex];
   Color get background =>
