@@ -651,10 +651,17 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   bool _castActive = false;
   Duration _castPosition = Duration.zero;
   Timer? _castPositionTimer;
+  StreamSubscription<dynamic>? _castSessionSubscription;
+  bool _returningFromCast = false;
 
   @override
   void initState() {
     super.initState();
+    _castSessionSubscription = GoogleCastSessionManager.instance.currentSessionStream.listen((_) {
+      if (_castActive && !PulseCastService.instance.isConnected) {
+        unawaited(_resumeLocalAfterCast());
+      }
+    });
     // MediaStore returns content:// URIs for videos. Use the content URI
     // data source instead of misclassifying them as network URLs.
     _controller = VideoPlayerController.contentUri(
@@ -697,11 +704,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                       IconButton(
                         tooltip: 'Disconnect',
                         onPressed: () async {
-                          await PulseCastService.instance.disconnect();
-                          if (mounted) {
-                            setState(() => _castActive = false);
-                            await _controller.play();
-                          }
+                          await _resumeLocalAfterCast();
                           if (sheetContext.mounted) Navigator.pop(sheetContext);
                         },
                         icon: const Icon(Icons.cast_connected, color: pulseMuted),
@@ -740,7 +743,11 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                               try {
                                 await GoogleCastSessionManager.instance
                                     .startSessionWithDevice(device);
-                                await PulseCastService.instance.castVideo(widget.video, widget.handler);
+                                await PulseCastService.instance.castVideo(
+                                  widget.video,
+                                  widget.handler,
+                                  startPosition: _controller.value.position,
+                                );
                                 await _controller.pause();
                                 if (mounted) {
                                   setState(() {
@@ -772,6 +779,35 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
       );
     } finally {
       await GoogleCastDiscoveryManager.instance.stopDiscovery();
+    }
+  }
+
+  Future<void> _resumeLocalAfterCast() async {
+    if (!_castActive || _returningFromCast) return;
+    _returningFromCast = true;
+    final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+    try {
+      await PulseCastService.instance.disconnect();
+      if (!mounted) return;
+      if (_controller.value.isInitialized) {
+        final duration = _controller.value.duration;
+        final maxPosition = duration > Duration.zero
+            ? duration - const Duration(milliseconds: 1)
+            : Duration.zero;
+        final target = remotePosition > maxPosition ? maxPosition : remotePosition;
+        if (target >= Duration.zero) await _controller.seekTo(target);
+        _castPositionTimer?.cancel();
+        setState(() {
+          _castActive = false;
+          _castPosition = target;
+        });
+        await _controller.play();
+        _scheduleControlsHide();
+      } else {
+        setState(() => _castActive = false);
+      }
+    } finally {
+      _returningFromCast = false;
     }
   }
 
@@ -982,6 +1018,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   void dispose() {
     _hideControlsTimer?.cancel();
     _castPositionTimer?.cancel();
+    unawaited(_castSessionSubscription?.cancel());
     if (_controller.value.isInitialized &&
         _controller.value.position > Duration.zero) {
       widget.onPositionChanged(_controller.value.position);
