@@ -45,8 +45,11 @@ class PulseCastService {
         stopCastingOnAppTerminated: false,
       ),
     );
-    _sessionSubscription ??= GoogleCastSessionManager.instance.currentSessionStream.listen((_) {
-      if (!isConnected && !_disconnecting && _handler != null) {
+    _sessionSubscription ??= GoogleCastSessionManager.instance.currentSessionStream.listen((session) {
+      final state = session?.connectionState ??
+          GoogleCastSessionManager.instance.connectionState;
+      if (state == GoogleCastConnectState.disconnected &&
+          !_disconnecting && _handler != null) {
         unawaited(_recoverAfterSessionEnd());
       }
     });
