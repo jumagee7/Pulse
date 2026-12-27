@@ -91,6 +91,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _showDownloadsOnly = false;
   int _nowPlayingReturnTab = 0;
   int _queueSearchCursor = 0;
+  int _onlineQueueGeneration = 0;
+  bool _onlineQueueRequestInFlight = false;
   int _lastSavedPositionBucket = -1;
   int _lastVideoPositionBucket = -1;
   String? _loadingError;
@@ -595,25 +597,46 @@ class _PulseAppShellState extends State<_PulseAppShell>
   }
 
   Future<void> _extendOnlineQueue() async {
+    if (_onlineQueueRequestInFlight) return;
+    _onlineQueueRequestInFlight = true;
+    final generation = _onlineQueueGeneration;
     final queued = widget.handler.queuedTracks;
     final index = widget.handler.currentIndex;
-    if (index == null || index < 0 || index >= queued.length) return;
+    if (index == null || index < 0 || index >= queued.length) {
+      _onlineQueueRequestInFlight = false;
+      return;
+    }
     final current = queued[index];
     final videoId = current.videoId;
-    if (videoId == null) return;
+    if (videoId == null) {
+      _onlineQueueRequestInFlight = false;
+      return;
+    }
 
     final existingIds = queued.map((track) => track.id).toSet();
     final additions = <Track>[];
+    final artistCounts = <String, int>{};
+    for (final track in queued) {
+      final artist = track.artist.trim().toLowerCase();
+      if (artist.isNotEmpty && artist != 'youtube') {
+        artistCounts[artist] = (artistCounts[artist] ?? 0) + 1;
+      }
+    }
 
     void accept(Track candidate) {
       final duration = candidate.durationMs;
+      final artist = candidate.artist.trim().toLowerCase();
       if (existingIds.contains(candidate.id) ||
           additions.any((track) => track.id == candidate.id) ||
           duration < 45000 ||
-          duration > const Duration(minutes: 15).inMilliseconds) {
+          duration > const Duration(minutes: 15).inMilliseconds ||
+          artist.isEmpty ||
+          artist == 'youtube' ||
+          (artistCounts[artist] ?? 0) >= 2) {
         return;
       }
       additions.add(candidate);
+      artistCounts[artist] = (artistCounts[artist] ?? 0) + 1;
     }
 
     // Prefer YouTube Music's own radio generated from the current song.
@@ -669,15 +692,26 @@ class _PulseAppShellState extends State<_PulseAppShell>
       }
     }
 
-    if (additions.isNotEmpty && mounted) {
+    final latestQueue = widget.handler.queuedTracks;
+    final latestIndex = widget.handler.currentIndex;
+    final stillOnSeed = latestIndex != null &&
+        latestIndex >= 0 &&
+        latestIndex < latestQueue.length &&
+        latestQueue[latestIndex].id == current.id;
+    if (additions.isNotEmpty &&
+        mounted &&
+        generation == _onlineQueueGeneration &&
+        stillOnSeed) {
       await widget.handler.appendToQueue(additions);
       _logDiagnosticEvent(
-        'online queue added ${additions.length} tracks after "${current.title}"',
+        'online radio added ${additions.length} diverse tracks after "${current.title}"',
       );
     }
+    _onlineQueueRequestInFlight = false;
   }
 
   Future<void> _playTrack(Track track, List<Track> queue) async {
+    final generation = ++_onlineQueueGeneration;
     try {
       await _requestNotificationPermission();
       final actualQueue = queue.isEmpty ? [track] : queue;
@@ -685,6 +719,11 @@ class _PulseAppShellState extends State<_PulseAppShell>
         (candidate) => candidate.id == track.id,
       );
       await widget.handler.playTracks(actualQueue, index < 0 ? 0 : index);
+      // Start building song radio immediately after playback begins. The
+      // recommendation request runs in the background and never delays audio.
+      if (track.videoId != null && mounted && generation == _onlineQueueGeneration) {
+        unawaited(_extendOnlineQueue());
+      }
     } on PlayerException catch (error) {
       _logDiagnosticEvent(
         'play "${track.id}" failed: code=${error.code} '
