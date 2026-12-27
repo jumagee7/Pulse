@@ -70,7 +70,7 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
                 children: [
                   SizedBox(
                     width: 190,
-                    height: 150,
+                    height: 126,
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
@@ -99,9 +99,9 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 2),
                   SizedBox(
-                    height: 42,
+                    height: 40,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: List.generate('PULSE'.length, (index) {
