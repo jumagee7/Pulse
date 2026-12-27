@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish latest GitHub release
-        if: github.event_name != 'pull_request' && env.PULSE_KEYSTORE_BASE64 != ''
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.PULSE_KEYSTORE_BASE64 != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -97,6 +97,6 @@ jobs:
             --latest
 
       - name: Explain missing release signing key
-        if: github.event_name != 'pull_request' && env.PULSE_KEYSTORE_BASE64 == ''
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.PULSE_KEYSTORE_BASE64 == ''
         run: |
           echo "::warning::APK build is debug-signed because release signing secrets are not configured. It cannot be used for seamless in-place updates, and no GitHub release was published."
