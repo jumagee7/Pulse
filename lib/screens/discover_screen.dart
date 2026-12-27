@@ -228,7 +228,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void _playFrom(List<Track> queue, Track track, {required bool fromFeed}) {
     _playingFeed = fromFeed;
     widget.handler.setQueueExtender(fromFeed ? _loadMore : null);
-    widget.onPlay(track, queue);
+
+    // A search result is a selection, not a playlist. Starting playback with
+    // the full search page made the queue follow search ranking instead of
+    // being generated from the exact song the listener tapped. Only curated
+    // endless-feed playback should retain its prebuilt feed queue.
+    final startingQueue = fromFeed ? queue : <Track>[track];
+    widget.onPlay(track, startingQueue);
   }
 
   Future<void> _showTrackOptions(Track track) async {
