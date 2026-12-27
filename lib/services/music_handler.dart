@@ -375,7 +375,6 @@ class PulseAudioHandler extends BaseAudioHandler
       playing: playing,
       updatePosition: position,
       bufferedPosition: position,
-      updateTime: DateTime.now(),
       queueIndex: queueIndex ?? previous.queueIndex,
     ));
   }
@@ -577,7 +576,6 @@ class PulseAudioHandler extends BaseAudioHandler
         playing: _player.playing,
         updatePosition: _player.position,
         bufferedPosition: _player.bufferedPosition,
-        updateTime: DateTime.now(),
         speed: _player.speed,
         queueIndex: event.currentIndex,
         repeatMode: switch (_player.loopMode) {
