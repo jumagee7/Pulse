@@ -108,7 +108,7 @@ void main() {
     expect(homeSongCard, findsOneWidget);
     expect(
       tester.widget<Material>(homeSongCard).color,
-      const Color(0xFF1F1F23),
+      pulseCard,
     );
     expect(
       tester
