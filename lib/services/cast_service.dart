@@ -44,8 +44,13 @@ class PulseCastService {
   Future<void> castTrack(Track track, PulseAudioHandler handler) =>
       castQueue([track], 0, handler);
 
-  Future<void> castVideo(VideoTrack video, PulseAudioHandler handler) async {
+  Future<void> castVideo(
+    VideoTrack video,
+    PulseAudioHandler handler, {
+    Duration startPosition = Duration.zero,
+  }) async {
     if (!isConnected) throw StateError('Connect to a Cast device first.');
+    ++_queueLoadGeneration;
     _handler = handler;
     _activeVideoId = video.id;
     _tracksById.clear();
@@ -81,6 +86,7 @@ class PulseCastService {
         metadata: GoogleCastMovieMediaMetadata(title: video.title),
       ),
       autoPlay: true,
+      playPosition: startPosition,
     );
     handler.mediaItem.add(MediaItem(
       id: video.id,
@@ -249,14 +255,25 @@ class PulseCastService {
     // A connected receiver may not have received a queue yet. In that case,
     // Play should hand the phone's current queue to the receiver, not issue a
     // play command against an empty Cast session.
-    if (_activeVideoId != null && remoteId == _activeVideoId) {
-      await GoogleCastRemoteMediaClient.instance.play();
-      handler.publishCastPlaybackState(playing: true, position: GoogleCastRemoteMediaClient.instance.playerPosition);
+    if (_activeVideoId != null) {
+      if (remoteId == _activeVideoId) {
+        await GoogleCastRemoteMediaClient.instance.play();
+      } else {
+        final video = _videosById[_activeVideoId];
+        if (video != null) {
+          await castVideo(video, handler);
+          return;
+        }
+      }
+      handler.publishCastPlaybackState(
+        playing: true,
+        position: GoogleCastRemoteMediaClient.instance.playerPosition,
+      );
       return;
     }
     if (_tracksById.isEmpty || remoteId == null) {
       final tracks = handler.queuedTracks;
-      final index = handler.currentIndex ?? 0;
+      final index = handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0;
       if (tracks.isNotEmpty && index >= 0 && index < tracks.length) {
         await castQueue(
           tracks, index, handler,
@@ -288,6 +305,20 @@ class PulseCastService {
     if (!isConnected) return;
     await GoogleCastRemoteMediaClient.instance.seek(
       GoogleCastMediaSeekOption(position: position),
+    );
+    final status = GoogleCastRemoteMediaClient.instance.mediaStatus;
+    _handler?.publishCastPlaybackState(
+      playing: status?.playerState == CastMediaPlayerState.playing,
+      position: GoogleCastRemoteMediaClient.instance.playerPosition,
+    );
+  }
+
+  Future<void> stopOnCast() async {
+    if (!isConnected) return;
+    await GoogleCastRemoteMediaClient.instance.stop();
+    _handler?.publishCastPlaybackState(
+      playing: false,
+      position: GoogleCastRemoteMediaClient.instance.playerPosition,
     );
   }
 
@@ -601,14 +632,26 @@ class PulseCastService {
     final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
     final remoteContentId = GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId;
     final wasConnected = isConnected;
+    final audioQueue = handler?.queuedTracks ?? const <Track>[];
     await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-    if (wasConnected && handler != null && !wasVideo) {
-      final index = remoteContentId == null ? -1 : handler.queuedTracks.indexWhere((track) => track.id == remoteContentId);
-      if (index >= 0) {
-        await handler.player.seek(remotePosition, index: index);
-      } else {
-        await handler.seek(remotePosition);
-      }
+    if (wasConnected && handler != null && !wasVideo && audioQueue.isNotEmpty) {
+      final index = remoteContentId == null
+          ? -1
+          : audioQueue.indexWhere((track) => track.id == remoteContentId);
+      final resumeIndex = index >= 0
+          ? index
+          : (handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0)
+              .clamp(0, audioQueue.length - 1);
+      // The local decoder may still contain an older queue because casting
+      // deliberately avoids starting it. Rebuild it from the receiver's
+      // actual item and position before resuming locally.
+      await handler.restoreTracks(
+        audioQueue,
+        resumeIndex,
+        initialPosition: remotePosition,
+        shuffleEnabled: handler.player.shuffleModeEnabled,
+        loopMode: handler.player.loopMode,
+      );
       await handler.play();
     }
     await _mediaStatusSubscription?.cancel();
