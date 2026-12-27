@@ -838,12 +838,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   }
 
   Future<void> _toggleCastPlayback() async {
-    final client = GoogleCastRemoteMediaClient.instance;
-    if (client.mediaStatus?.playerState == CastMediaPlayerState.playing) {
-      await client.pause();
-    } else {
-      await client.play();
-    }
+    await PulseCastService.instance.togglePlayback(widget.handler);
   }
 
   Future<void> _initialize() async {
