@@ -1,6 +1,6 @@
 // Unofficial, unauthenticated YouTube Music radio recommendations.
-// Uses the public WEB_REMIX Innertube "next" endpoint. Google does not
-// publish this as a supported API, so callers must retain a fallback source.
+// Uses the public WEB_REMIX Innertube "next" endpoint, including automix
+// continuation. This is unofficial and may change without notice.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
