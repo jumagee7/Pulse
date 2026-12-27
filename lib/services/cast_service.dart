@@ -37,7 +37,6 @@ class PulseCastService {
       GoogleCastOptionsAndroid(
         appId: GoogleCastDiscoveryCriteria.kDefaultApplicationId,
         stopCastingOnAppTerminated: false,
-        physicalVolumeButtonsWillControlDeviceVolume: true,
       ),
     );
   }
