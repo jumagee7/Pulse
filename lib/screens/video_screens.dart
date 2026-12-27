@@ -709,6 +709,15 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                         },
                         icon: const Icon(Icons.cast_connected, color: pulseMuted),
                       ),
+                    if (PulseCastService.instance.isConnected)
+                      GoogleCastVolume(
+                        iconColor: pulseText,
+                        iconSize: 22,
+                        popupBackgroundColor: pulseRaised,
+                        sliderActiveColor: pulseRed,
+                        sliderInactiveColor: pulseMuted,
+                        sliderThumbColor: pulseText,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 10),
