@@ -398,6 +398,10 @@ class PulseAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> stop() async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.stopOnCast();
+      return;
+    }
     await _player.stop();
     await super.stop();
   }
@@ -551,6 +555,9 @@ class PulseAudioHandler extends BaseAudioHandler
   }
 
   void _broadcastState(PlaybackEvent event) {
+    // While casting, the receiver is authoritative. A pause/seek event from
+    // the intentionally-idle local decoder must never overwrite TV state.
+    if (PulseCastService.instance.isConnected) return;
     final processingState = switch (_player.processingState) {
       ProcessingState.idle => AudioProcessingState.idle,
       ProcessingState.loading => AudioProcessingState.loading,
