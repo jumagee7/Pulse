@@ -657,8 +657,10 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
   @override
   void initState() {
     super.initState();
-    _castSessionSubscription = GoogleCastSessionManager.instance.currentSessionStream.listen((_) {
-      if (_castActive && !PulseCastService.instance.isConnected) {
+    _castSessionSubscription = GoogleCastSessionManager.instance.currentSessionStream.listen((session) {
+      final state = session?.connectionState ??
+          GoogleCastSessionManager.instance.connectionState;
+      if (_castActive && state == GoogleCastConnectState.disconnected) {
         unawaited(_resumeLocalAfterCast());
       }
     });
