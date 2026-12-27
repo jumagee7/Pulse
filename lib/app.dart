@@ -614,28 +614,50 @@ class _PulseAppShellState extends State<_PulseAppShell>
 
     final existingIds = queued.map((track) => track.id).toSet();
     final additions = <Track>[];
-    final artistCounts = <String, int>{};
+
+    // YouTube Music often formats the same performer differently across
+    // credits ("Wabe-Gabu", "Wabe-Gabu x Frasha", "Wabe Gabu feat. ...").
+    // Exact byline counting therefore lets near-identical tracks flood radio.
+    Set<String> artistTokens(String raw) {
+      final normalized = raw
+          .toLowerCase()
+          .replaceAll(RegExp(r'\\b(feat\\.?|ft\\.?|featuring|with)\\b'), ',')
+          .replaceAll(RegExp(r'\\s+(x|&|and)\\s+'), ',')
+          .replaceAll(RegExp(r'[,;/|]+'), ' ');
+      return normalized
+          .split(RegExp(r'[^a-z0-9]+'))
+          .where((token) =>
+              token.length >= 3 &&
+              !const {'the', 'official', 'audio', 'video', 'music'}.contains(token))
+          .toSet();
+    }
+
+    final seedArtistTokens = artistTokens(current.artist);
+    final queuedArtistTokens = <String>{...seedArtistTokens};
     for (final track in queued) {
-      final artist = track.artist.trim().toLowerCase();
-      if (artist.isNotEmpty && artist != 'youtube') {
-        artistCounts[artist] = (artistCounts[artist] ?? 0) + 1;
-      }
+      queuedArtistTokens.addAll(artistTokens(track.artist));
     }
 
     void accept(Track candidate) {
       final duration = candidate.durationMs;
-      final artist = candidate.artist.trim().toLowerCase();
+      final candidateArtistTokens = artistTokens(candidate.artist);
+      final overlapsSeedArtist = candidateArtistTokens.any(
+        seedArtistTokens.contains,
+      );
+      final overlapsExistingArtists = candidateArtistTokens.any(
+        queuedArtistTokens.contains,
+      );
       if (existingIds.contains(candidate.id) ||
           additions.any((track) => track.id == candidate.id) ||
           duration < 45000 ||
           duration > const Duration(minutes: 15).inMilliseconds ||
-          artist.isEmpty ||
-          artist == 'youtube' ||
-          (artistCounts[artist] ?? 0) >= 2) {
+          candidateArtistTokens.isEmpty ||
+          overlapsSeedArtist ||
+          overlapsExistingArtists) {
         return;
       }
       additions.add(candidate);
-      artistCounts[artist] = (artistCounts[artist] ?? 0) + 1;
+      queuedArtistTokens.addAll(candidateArtistTokens);
     }
 
     // Radio-only recommendations: never fill an online radio queue with
@@ -649,8 +671,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
         if (additions.length >= 10) break;
       }
       _logDiagnosticEvent(
-        'track radio for "${current.title}" returned '
-        '${recommendations.length}; accepted ${additions.length}',
+        'track radio for "${current.title}" by "${current.artist}" returned '
+        '${recommendations.length}; accepted ${additions.length} after artist-overlap filtering',
       );
     } catch (error) {
       _logDiagnosticEvent(
