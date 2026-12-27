@@ -1476,14 +1476,20 @@ class _PulseAppShellState extends State<_PulseAppShell>
               ),
               const SizedBox(height: 12),
               for (var index = 0; index < queue.length; index++)
-                ListTile(
+                StreamBuilder<PlaybackState>(
+                  stream: widget.handler.playbackState,
+                  builder: (context, playbackSnapshot) {
+                    final isCurrent = queue[index].id == currentId;
+                    final isActivelyPlaying =
+                        isCurrent && (playbackSnapshot.data?.playing ?? false);
+                    return ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    queue[index].id == currentId
-                        ? Icons.graphic_eq
-                        : Icons.music_note,
-                    color: queue[index].id == currentId ? pulseRed : pulseMuted,
-                  ),
+                  leading: isActivelyPlaying
+                      ? PulsePlayingIndicator(size: 20, color: pulseRed)
+                      : Icon(
+                          isCurrent ? Icons.graphic_eq : Icons.music_note,
+                          color: isCurrent ? pulseRed : pulseMuted,
+                        ),
                   title: Text(
                     queue[index].title,
                     maxLines: 1,
@@ -1497,6 +1503,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
                   onTap: () {
                     Navigator.pop(context);
                     widget.handler.skipToQueueItem(index);
+                  },
+                    );
                   },
                 ),
             ],
