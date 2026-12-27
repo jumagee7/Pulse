@@ -47,11 +47,10 @@ class PulseAudioHandler extends BaseAudioHandler
         unawaited(publishTrackMetadata(_tracks[index], duration: duration));
       }
     });
-    // PlaybackEventStream reports state changes, not a reliable continuous
-    // position cadence on every decoder. Refresh the media session position
-    // once per second so Android's notification seek bar advances while audio
-    // is playing, even when no other playback event is emitted.
-    Timer.periodic(const Duration(seconds: 1), (_) {
+    // just_audio's position stream provides periodic position updates while
+    // playing. Use its player-managed lifecycle rather than a detached Timer,
+    // which can outlive a widget test or handler owner.
+    _player.positionStream.listen((_) {
       if (_player.playing && !PulseCastService.instance.isConnected) {
         _broadcastState(_player.playbackEvent);
       }
