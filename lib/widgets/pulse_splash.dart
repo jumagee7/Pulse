@@ -119,6 +119,8 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
                                 fontSize: 27,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: 5,
+                                decoration: TextDecoration.none,
+                                decorationColor: Colors.transparent,
                               ),
                             ),
                           ),
