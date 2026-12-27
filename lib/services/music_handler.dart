@@ -47,6 +47,15 @@ class PulseAudioHandler extends BaseAudioHandler
         unawaited(publishTrackMetadata(_tracks[index], duration: duration));
       }
     });
+    // PlaybackEventStream reports state changes, not a reliable continuous
+    // position cadence on every decoder. Refresh the media session position
+    // once per second so Android's notification seek bar advances while audio
+    // is playing, even when no other playback event is emitted.
+    Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_player.playing && !PulseCastService.instance.isConnected) {
+        _broadcastState(_player.playbackEvent);
+      }
+    });
   }
 
   final AudioPlayer _player;
@@ -87,7 +96,12 @@ class PulseAudioHandler extends BaseAudioHandler
   /// previous track from overwriting the currently selected track's metadata.
   Future<void> publishTrackMetadata(Track track, {Duration? duration}) async {
     final generation = ++_metadataPublishGeneration;
-    final fallback = track.toMediaItem().copyWith(duration: duration);
+    final resolvedDuration = duration ??
+        _player.duration ??
+        (track.durationMs > 0
+            ? Duration(milliseconds: track.durationMs)
+            : null);
+    final fallback = track.toMediaItem().copyWith(duration: resolvedDuration);
     try {
       Uint8List? artwork;
 
@@ -361,6 +375,7 @@ class PulseAudioHandler extends BaseAudioHandler
       playing: playing,
       updatePosition: position,
       bufferedPosition: position,
+      updateTime: DateTime.now(),
       queueIndex: queueIndex ?? previous.queueIndex,
     ));
   }
@@ -562,6 +577,7 @@ class PulseAudioHandler extends BaseAudioHandler
         playing: _player.playing,
         updatePosition: _player.position,
         bufferedPosition: _player.bufferedPosition,
+        updateTime: DateTime.now(),
         speed: _player.speed,
         queueIndex: event.currentIndex,
         repeatMode: switch (_player.loopMode) {
