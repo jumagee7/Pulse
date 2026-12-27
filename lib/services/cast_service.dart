@@ -346,9 +346,7 @@ class PulseCastService {
       await handler.seek(position);
       return;
     }
-    await GoogleCastRemoteMediaClient.instance.seek(
-      GoogleCastMediaSeekOption(position: position),
-    );
+    await seekOnCast(position);
   }
 
   Future<void> skipNext(PulseAudioHandler handler) async {
@@ -641,7 +639,8 @@ class PulseCastService {
       final resumeIndex = index >= 0
           ? index
           : (handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0)
-              .clamp(0, audioQueue.length - 1);
+              .clamp(0, audioQueue.length - 1)
+              .toInt();
       // The local decoder may still contain an older queue because casting
       // deliberately avoids starting it. Rebuild it from the receiver's
       // actual item and position before resuming locally.
