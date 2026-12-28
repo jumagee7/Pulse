@@ -14,7 +14,7 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 2600),
+    duration: const Duration(milliseconds: 3900),
   )..forward();
 
   late final Animation<double> _logoOpacity = CurvedAnimation(
