@@ -765,10 +765,14 @@ class PulseCastService {
 (int, int)? parseByteRange(String? header, int length) {
   if (length <= 0) return null;
   if (header == null) return (0, length - 1);
-  final match = RegExp(r'^bytes=(\d*)-(\d*)).firstMatch(header.trim());
+  final value = header.trim();
+  if (!value.startsWith('bytes=')) return null;
+  final spec = value.substring(6);
+  final dash = spec.indexOf('-');
+  if (dash < 0 || spec.indexOf('-', dash + 1) >= 0) return null;
+  final fromText = spec.substring(0, dash);
+  final toText = spec.substring(dash + 1);
   if (match == null) return null;
-  final fromText = match[1]!;
-  final toText = match[2]!;
   if (fromText.isEmpty) {
     final suffix = int.tryParse(toText);
     if (suffix == null || suffix <= 0) return null;
