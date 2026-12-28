@@ -772,7 +772,6 @@ class PulseCastService {
   if (dash < 0 || spec.indexOf('-', dash + 1) >= 0) return null;
   final fromText = spec.substring(0, dash);
   final toText = spec.substring(dash + 1);
-  if (match == null) return null;
   if (fromText.isEmpty) {
     final suffix = int.tryParse(toText);
     if (suffix == null || suffix <= 0) return null;
