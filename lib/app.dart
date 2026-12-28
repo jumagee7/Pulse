@@ -2292,6 +2292,15 @@ class _SettingsScreenState extends State<_SettingsScreen>
     );
   }
 
+  Future<void> _openUnusedAppSettings() async {
+    final opened = await BatteryService.openAppDetailsSettings();
+    widget.onShowMessage(
+      opened
+          ? 'In App Info, open “Pause app activity if unused” and switch it off. Android requires you to change this setting yourself.'
+          : 'Could not open App Info. Open Pulse from Android Settings > Apps and turn off “Pause app activity if unused”.',
+    );
+  }
+
   Future<void> _selectAccentColor(int index) async {
     pulseThemePalette.update(
       accentIndex: index,
@@ -2512,6 +2521,20 @@ class _SettingsScreenState extends State<_SettingsScreen>
                     child: Text(
                       _batteryUnrestricted == true ? 'Allowed' : 'Allow',
                     ),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const _SettingsIcon(
+                    icon: Icons.pause_circle_outline_rounded,
+                  ),
+                  title: const Text('Pause app activity if unused'),
+                  subtitle: const Text(
+                    'Android may pause Pulse and revoke permissions when it is unused. Open App Info and turn this off.',
+                  ),
+                  trailing: TextButton(
+                    onPressed: _openUnusedAppSettings,
+                    child: const Text('Open'),
                   ),
                 ),
                 ListTile(
