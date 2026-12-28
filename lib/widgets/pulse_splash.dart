@@ -103,7 +103,7 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
                 ),
               ),
               Transform.translate(
-                offset: const Offset(0, -4),
+                offset: const Offset(0, -28),
                 child: SizedBox(
                   height: 38,
                   child: AnimatedBuilder(
