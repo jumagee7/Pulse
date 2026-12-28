@@ -268,6 +268,7 @@ class PulseCastService {
         unawaited(handler.publishTrackMetadata(track));
       }
       _lastPosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+      _lastRemotePosition = _lastPosition;
       final index = contentId == null
           ? null
           : handler.queuedTracks.indexWhere((item) => item.id == contentId);
