@@ -831,8 +831,7 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
       (_) {
         if (!mounted || !PulseCastService.instance.isConnected) return;
         setState(() {
-          _castPosition =
-              GoogleCastRemoteMediaClient.instance.playerPosition;
+          _castPosition = PulseCastService.instance.position;
         });
         if (_castPosition > Duration.zero) {
           widget.onPositionChanged(_castPosition);

@@ -50,7 +50,8 @@ class PulseAudioHandler extends BaseAudioHandler
     // just_audio's position stream provides periodic position updates while
     // playing. Use its player-managed lifecycle rather than a detached Timer,
     // which can outlive a widget test or handler owner.
-    _player.positionStream.listen((_) {
+    _player.positionStream.listen((value) {
+      if (!PulseCastService.instance.isCastingAudio) _positions.add(value);
       if (_player.playing && !PulseCastService.instance.isConnected) {
         _broadcastState(_player.playbackEvent);
       }
@@ -163,7 +164,27 @@ class PulseAudioHandler extends BaseAudioHandler
   }
   AudioPlayer get player => _player;
   List<Track> get queuedTracks => _tracks;
-  int? get currentIndex => _player.currentIndex;
+  int? get currentIndex => PulseCastService.instance.isCastingAudio
+      ? playbackState.value.queueIndex ?? _player.currentIndex
+      : _player.currentIndex;
+  Duration get position => PulseCastService.instance.isCastingAudio
+      ? PulseCastService.instance.position
+      : _player.position;
+  final _positions = StreamController<Duration>.broadcast();
+  Stream<Duration> get positionStream => _positions.stream;
+
+  Future<void> resumeLocally(int index, Duration at, {required bool play}) async {
+    if (index < 0 || index >= _tracks.length) return;
+    await _player.setAudioSources(
+      _tracks.map(_audioSourceFor).toList(),
+      initialIndex: index,
+      initialPosition: at,
+    );
+    await publishTrackMetadata(_tracks[index]);
+    _broadcastState(_player.playbackEvent);
+    if (play) unawaited(_player.play());
+  }
+
   YoutubeService get youtube => _youtube;
 
   Future<void> playTracks(List<Track> tracks, int initialIndex) async {
@@ -362,6 +383,7 @@ class PulseAudioHandler extends BaseAudioHandler
     required Duration position,
     int? queueIndex,
   }) {
+    if (PulseCastService.instance.isCastingAudio) _positions.add(position);
     final previous = playbackState.value;
     playbackState.add(previous.copyWith(
       controls: [

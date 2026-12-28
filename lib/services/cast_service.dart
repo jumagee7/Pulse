@@ -479,34 +479,6 @@ class PulseCastService {
         await response.close();
         return;
       }
-      final length = await file.length();
-      var start = 0;
-      var end = length - 1;
-      if (range != null) {
-        final match = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
-        if (match == null) {
-          response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-          response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-          await response.close();
-          return;
-        }
-        if (match[1]!.isNotEmpty) start = int.parse(match[1]!);
-        if (match[2]!.isNotEmpty) end = int.parse(match[2]!);
-        if (start >= length || end < start) {
-          response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-          response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-          await response.close();
-          return;
-        }
-        end = end.clamp(0, length - 1);
-        response.statusCode = HttpStatus.partialContent;
-        response.headers.set(
-          HttpHeaders.contentRangeHeader,
-          'bytes $start-$end/$length',
-        );
-      }
-      response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-      response.headers.contentLength = end - start + 1;
       final ext = rawPath.toLowerCase();
       final localMime = ext.endsWith('.m4a') || ext.endsWith('.mp4')
           ? 'audio/mp4'
@@ -517,9 +489,7 @@ class PulseCastService {
                   : ext.endsWith('.wav')
                       ? 'audio/wav'
                       : 'audio/mpeg';
-      response.headers.contentType = ContentType.parse(localMime);
-      await response.addStream(file.openRead(start, end + 1));
-      await response.close();
+      await _sendFile(request, file, localMime);
     } catch (_) {
       try {
         response.statusCode = HttpStatus.badGateway;
@@ -548,38 +518,40 @@ class PulseCastService {
       await response.close();
       return;
     }
+    final lower = path.toLowerCase();
+    await _sendFile(
+      request,
+      file,
+      lower.endsWith('.webm')
+          ? 'video/webm'
+          : lower.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4',
+    );
+  }
+
+  Future<void> _sendFile(HttpRequest request, File file, String mime) async {
+    final response = request.response;
     final length = await file.length();
-    var start = 0;
-    var end = length - 1;
-    final range = request.headers.value(HttpHeaders.rangeHeader);
-    if (range != null) {
-      final match = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
-      if (match == null) {
-        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-        await response.close();
-        return;
-      }
-      if (match[1]!.isNotEmpty) start = int.parse(match[1]!);
-      if (match[2]!.isNotEmpty) end = int.parse(match[2]!);
-      if (start >= length || end < start) {
-        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-        await response.close();
-        return;
-      }
-      end = end.clamp(0, length - 1);
+    final header = request.headers.value(HttpHeaders.rangeHeader);
+    final range = parseByteRange(header, length);
+    if (range == null) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+      await response.close();
+      return;
+    }
+    final (start, end) = range;
+    if (header != null) {
       response.statusCode = HttpStatus.partialContent;
       response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$length');
     }
     response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    response.headers.contentType = ContentType.parse(mime);
     response.headers.contentLength = end - start + 1;
-    final lower = path.toLowerCase();
-    response.headers.contentType = ContentType.parse(
-      lower.endsWith('.webm') ? 'video/webm' :
-      lower.endsWith('.mov') ? 'video/quicktime' : 'video/mp4',
-    );
-    await response.addStream(file.openRead(start, end + 1));
+    if (request.method != 'HEAD') {
+      await response.addStream(file.openRead(start, end + 1));
+    }
     await response.close();
   }
 
@@ -645,49 +617,49 @@ class PulseCastService {
   }
 
   Future<void> disconnect() async {
+    final handler = _handler;
+    if (isConnected) _lastPosition = position;
+    _remotePositionTimer?.cancel();
+    _remotePositionTimer = null;
     _disconnecting = true;
     try {
-      final handler = _handler;
-      final wasVideo = _activeVideoId != null;
-      final livePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
-      final remotePosition = livePosition > Duration.zero ? livePosition : _lastRemotePosition;
-      final remoteContentId = GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId ?? _lastRemoteContentId;
-      final wasConnected = isConnected;
-      final audioQueue = handler?.queuedTracks ?? const <Track>[];
       await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-      if (wasConnected && handler != null && !wasVideo && audioQueue.isNotEmpty) {
-        final index = remoteContentId == null
-            ? -1
-            : audioQueue.indexWhere((track) => track.id == remoteContentId);
-        final resumeIndex = index >= 0
-            ? index
-            : (handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0)
-                .clamp(0, audioQueue.length - 1)
-                .toInt();
-        // Rebuild the local decoder from the receiver's actual item/position
-        // before resuming; the local player may still hold an older queue.
-        await handler.restoreTracks(
-          audioQueue,
-          resumeIndex,
-          initialPosition: remotePosition,
-          shuffleEnabled: handler.player.shuffleModeEnabled,
-          loopMode: handler.player.loopMode,
-        );
-        await handler.play();
-      }
-      await _mediaStatusSubscription?.cancel();
-      _mediaStatusSubscription = null;
-      _remotePositionTimer?.cancel();
-      _remotePositionTimer = null;
-      _tracksById.clear();
-      _activeVideoId = null;
-      _handler = null;
-      _lastRemoteContentId = null;
-      _lastRemotePosition = Duration.zero;
+      if (handler != null) await _returnToPhone(handler, play: true);
     } finally {
       _disconnecting = false;
     }
   }
+
+  Future<void> _returnToPhone(PulseAudioHandler handler, {required bool play}) async {
+    if (_recoveringSession) return;
+    _recoveringSession = true;
+    try {
+      final wasAudio = _activeVideoId == null && _tracksById.isNotEmpty;
+      final resumeAt = _lastPosition;
+      final index = _lastIndex ??
+          handler.playbackState.value.queueIndex ??
+          handler.currentIndex;
+      _remotePositionTimer?.cancel();
+      _remotePositionTimer = null;
+      await _mediaStatusSubscription?.cancel();
+      _mediaStatusSubscription = null;
+      _tracksById.clear();
+      _videosById.clear();
+      _activeVideoId = null;
+      _handler = null;
+      _seekTarget = null;
+      _lastIndex = null;
+      _lostTicks = 0;
+      // The video screen resumes its own decoder from lastRemotePosition.
+      if (wasAudio && index != null && index >= 0 &&
+          index < handler.queuedTracks.length) {
+        await handler.resumeLocally(index, resumeAt, play: play);
+      }
+    } finally {
+      _recoveringSession = false;
+    }
+  }
+
   Future<void> _recoverAfterSessionEnd() async {
     if (_recoveringSession || _disconnecting || isConnected) return;
     _recoveringSession = true;
@@ -743,4 +715,28 @@ class PulseCastService {
     _tracksById.clear();
     _preparedFiles.clear();
   }
+}
+
+/// Inclusive byte bounds for one HTTP Range header, or null when invalid.
+(int, int)? parseByteRange(String? header, int length) {
+  if (length <= 0) return null;
+  if (header == null) return (0, length - 1);
+  final match = RegExp(r'^bytes=(\d*)-(\d*)).firstMatch(header.trim());
+  if (match == null) return null;
+  final fromText = match[1]!;
+  final toText = match[2]!;
+  if (fromText.isEmpty) {
+    final suffix = int.tryParse(toText);
+    if (suffix == null || suffix <= 0) return null;
+    return (suffix >= length ? 0 : length - suffix, length - 1);
+  }
+  final start = int.tryParse(fromText);
+  final requestedEnd = toText.isEmpty ? null : int.tryParse(toText);
+  if (start == null || start >= length ||
+      (toText.isNotEmpty && (requestedEnd == null || requestedEnd < start))) {
+    return null;
+  }
+  return (start, requestedEnd == null || requestedEnd >= length
+      ? length - 1
+      : requestedEnd);
 }

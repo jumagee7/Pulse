@@ -1149,7 +1149,7 @@ class NowPlayingScreen extends StatelessWidget {
                             final remoteState = remoteStateSnapshot.data;
                             final position = casting
                                 ? remoteState?.updatePosition ?? Duration.zero
-                                : handler.player.position;
+                                : handler.position;
                             final shownDuration = duration;
                             return Column(
                               children: [
@@ -1342,7 +1342,7 @@ class NowPlayingScreen extends StatelessWidget {
           artist: item.artist ?? 'Unknown artist',
           album: item.album,
           duration: duration,
-          positionStream: handler.player.positionStream,
+          positionStream: handler.positionStream,
           service: lyricsService,
         ),
       ),

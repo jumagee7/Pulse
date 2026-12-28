@@ -1195,7 +1195,7 @@ class _PulseMarqueeTextState extends State<PulseMarqueeText>
   );
 }
 
-class PulseSeekBar extends StatelessWidget {
+class PulseSeekBar extends StatefulWidget {
   const PulseSeekBar({
     super.key,
     required this.duration,
@@ -1209,21 +1209,34 @@ class PulseSeekBar extends StatelessWidget {
   final ValueChanged<Duration> onSeek;
   final EdgeInsetsGeometry padding;
 
-  void _seek(double dx, double width) {
-    if (duration.inMilliseconds <= 0 || width <= 0) return;
-    final fraction = (dx / width).clamp(0.0, 1.0);
-    onSeek(
-      Duration(milliseconds: (duration.inMilliseconds * fraction).round()),
-    );
+  @override
+  State<PulseSeekBar> createState() => _PulseSeekBarState();
+}
+
+class _PulseSeekBarState extends State<PulseSeekBar> {
+  double? _drag;
+
+  void _preview(double dx, double width) {
+    if (width > 0) setState(() => _drag = (dx / width).clamp(0.0, 1.0));
+  }
+
+  void _commit() {
+    final drag = _drag;
+    if (drag == null) return;
+    setState(() => _drag = null);
+    if (widget.duration > Duration.zero) widget.onSeek(widget.duration * drag);
   }
 
   @override
   Widget build(BuildContext context) {
-    final fraction = duration.inMilliseconds <= 0
+    final duration = widget.duration;
+    final position = widget.position;
+    final padding = widget.padding;
+    final fraction = _drag ?? (duration.inMilliseconds <= 0
         ? 0.0
         : (position.inMilliseconds / duration.inMilliseconds)
               .clamp(0.0, 1.0)
-              .toDouble();
+              .toDouble());
     return Padding(
       padding: padding,
       child: LayoutBuilder(
@@ -1235,9 +1248,13 @@ class PulseSeekBar extends StatelessWidget {
           final activeWidth = (thumbLeft - 3).clamp(0.0, width).toDouble();
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapDown: (details) => _seek(details.localPosition.dx, width),
+            onTapUp: (details) {
+              _preview(details.localPosition.dx, width);
+              _commit();
+            },
             onHorizontalDragUpdate: (details) =>
-                _seek(details.localPosition.dx, width),
+                _preview(details.localPosition.dx, width),
+            onHorizontalDragEnd: (_) => _commit(),
             child: SizedBox(
               height: 12,
               child: Stack(
