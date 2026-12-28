@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
@@ -33,6 +34,34 @@ class PulseCastService {
   bool _recoveringSession = false;
   // Prevent a slower earlier selection from overwriting a newer Cast queue.
   int _queueLoadGeneration = 0;
+  final String _token = List.generate(16,
+    (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  Duration? _seekTarget;
+  DateTime _seekDeadline = DateTime(0);
+  Duration _lastPosition = Duration.zero;
+  int? _lastIndex;
+  int _lostTicks = 0;
+
+  bool get isCastingAudio => isConnected && _activeVideoId == null && _tracksById.isNotEmpty;
+  Duration get position {
+    final actual = GoogleCastRemoteMediaClient.instance.playerPosition;
+    final target = _seekTarget;
+    if (target == null) return actual;
+    if (DateTime.now().isBefore(_seekDeadline) &&
+        (actual - target).abs() > const Duration(seconds: 2)) return target;
+    _seekTarget = null;
+    return actual;
+  }
+  double get volume => GoogleCastSessionManager.instance.currentSession?.currentDeviceVolume ?? 0;
+  void setVolume(double value) =>
+      GoogleCastSessionManager.instance.setDeviceVolume(value.clamp(0.0, 1.0));
+  Future<void> seekBy(Duration delta, PulseAudioHandler handler) {
+    var next = (isConnected ? position : handler.player.position) + delta;
+    final length = handler.mediaItem.value?.duration;
+    if (next < Duration.zero) next = Duration.zero;
+    if (length != null && next > length) next = length;
+    return seek(next, handler);
+  }
 
   bool get isConnected => GoogleCastSessionManager.instance.connectionState == GoogleCastConnectState.connected;
   Duration get lastRemotePosition => _lastRemotePosition;
@@ -82,7 +111,7 @@ class PulseCastService {
       host: host,
       port: server.port,
       path: '/pulse-video',
-      queryParameters: {'id': video.id},
+      queryParameters: {'id': video.id, 'k': _token},
     );
     final lower = video.path.toLowerCase();
     final mime = lower.endsWith('.webm')
@@ -174,7 +203,7 @@ class PulseCastService {
                   host: host,
                   port: server.port,
                   path: '/pulse-artwork',
-                  queryParameters: {'id': track.id},
+                  queryParameters: {'id': track.id, 'k': _token}
                 )
               : null;
       final images = artworkUrl == null
@@ -185,7 +214,7 @@ class PulseCastService {
         host: host,
         port: server.port,
         path: '/pulse-audio',
-        queryParameters: {'id': track.id},
+        queryParameters: {'id': track.id, 'k': _token}
       );
       return GoogleCastQueueItem(
         mediaInformation: GoogleCastMediaInformation(
@@ -238,12 +267,15 @@ class PulseCastService {
       if (track != null && handler.mediaItem.value?.id != track.id) {
         unawaited(handler.publishTrackMetadata(track));
       }
+      _lastPosition = GoogleCastRemoteMediaClient.instance.playerPosition;
       final index = contentId == null
           ? null
           : handler.queuedTracks.indexWhere((item) => item.id == contentId);
+      if (index != null && index >= 0) _lastIndex = index;
       handler.publishCastPlaybackState(
-        playing: status?.playerState == CastMediaPlayerState.playing,
-        position: GoogleCastRemoteMediaClient.instance.playerPosition,
+        playing: status?.playerState == CastMediaPlayerState.playing ||
+            status?.playerState == CastMediaPlayerState.buffering,
+        position: _lastPosition,
         queueIndex: index != null && index >= 0 ? index : null,
       );
     }
@@ -259,10 +291,12 @@ class PulseCastService {
     _remotePositionTimer = Timer.periodic(
       const Duration(milliseconds: 500),
       (_) {
-        if (!isConnected) return;
-        publishRemoteState(
-          GoogleCastRemoteMediaClient.instance.mediaStatus,
-        );
+        if (!isConnected) {
+          if (++_lostTicks == 6) unawaited(_returnToPhone(handler, play: false));
+          return;
+        }
+        _lostTicks = 0;
+        publishRemoteState(GoogleCastRemoteMediaClient.instance.mediaStatus);
       },
     );
     publishRemoteState(GoogleCastRemoteMediaClient.instance.mediaStatus);
@@ -323,13 +357,17 @@ class PulseCastService {
   /// audio_service and in-app controls share the same routing behavior.
   Future<void> seekOnCast(Duration position) async {
     if (!isConnected) return;
+    _seekTarget = position;
+    _seekDeadline = DateTime.now().add(const Duration(seconds: 4));
+    final handler = _handler;
+    if (handler != null) {
+      handler.publishCastPlaybackState(
+        playing: handler.playbackState.value.playing,
+        position: position,
+      );
+    }
     await GoogleCastRemoteMediaClient.instance.seek(
       GoogleCastMediaSeekOption(position: position),
-    );
-    final status = GoogleCastRemoteMediaClient.instance.mediaStatus;
-    _handler?.publishCastPlaybackState(
-      playing: status?.playerState == CastMediaPlayerState.playing,
-      position: GoogleCastRemoteMediaClient.instance.playerPosition,
     );
   }
 
@@ -382,7 +420,7 @@ class PulseCastService {
       await handler.skipToPrevious();
       return;
     }
-    if (GoogleCastRemoteMediaClient.instance.playerPosition >
+    if (position >
         const Duration(seconds: 3)) {
       await seek(Duration.zero, handler);
     } else {
@@ -391,7 +429,7 @@ class PulseCastService {
   }
 
   Future<void> _ensureServer() async {
-    if (_server != null && _host != null) return;
+    // Refresh the active interface address when the phone changes Wi-Fi.
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
       includeLoopback: false,
@@ -411,6 +449,7 @@ class PulseCastService {
       throw StateError('Connect this phone and TV to the same Wi-Fi network.');
     }
     _host = addresses.first.address;
+    if (_server != null) return;
     _http = HttpClient()..connectionTimeout = const Duration(seconds: 20);
     _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     _server!.listen(_serveRequest, onError: (_) {});
@@ -423,6 +462,11 @@ class PulseCastService {
       final track = trackId == null ? null : _tracksById[trackId];
       final video = trackId == null ? null : _videosById[trackId];
       final handler = _handler;
+      if (request.uri.queryParameters['k'] != _token) {
+        response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
       if (request.uri.path == '/pulse-video' && video != null) {
         await _serveVideo(response, request, video);
         return;
