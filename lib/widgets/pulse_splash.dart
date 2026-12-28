@@ -14,12 +14,12 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 3900),
+    duration: const Duration(milliseconds: 2600),
   )..forward();
 
   late final Animation<double> _logoOpacity = CurvedAnimation(
     parent: _controller,
-    curve: const Interval(0.48, 0.72, curve: Curves.easeOut),
+    curve: const Interval(0.42, 0.66, curve: Curves.easeOut),
   );
   late final Animation<double> _logoScale = Tween<double>(
     begin: 0.62,
@@ -27,7 +27,7 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
   ).animate(
     CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.48, 0.82, curve: Curves.easeOutBack),
+      curve: const Interval(0.42, 0.70, curve: Curves.easeOutBack),
     ),
   );
 
@@ -49,109 +49,123 @@ class _PulseAnimatedSplashState extends State<PulseAnimatedSplash>
     super.dispose();
   }
 
+  late final Animation<double> _fadeOut = Tween<double>(
+    begin: 1,
+    end: 0,
+  ).animate(
+    CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.94, 1, curve: Curves.easeOut),
+    ),
+  );
+
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _controller,
-    builder: (context, _) {
-      final progress = _controller.value;
-      final barsOpacity = (1 - (progress / 0.66)).clamp(0.0, 1.0);
-      final nameProgress = ((progress - 0.68) / 0.30).clamp(0.0, 1.0);
-      final dismiss = progress >= 1;
-      return IgnorePointer(
-        ignoring: dismiss,
-        child: AnimatedOpacity(
-          opacity: dismiss ? 0 : 1,
-          duration: const Duration(milliseconds: 420),
-          child: ColoredBox(
-            color: const Color(0xFF0E0E12),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 190,
-                    height: 126,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Opacity(
-                          opacity: barsOpacity,
-                          child: CustomPaint(
-                            size: const Size(190, 92),
-                            painter: _PulseWavePainter(
-                              progress: progress,
-                              color: const Color(0xFFE3264F),
-                            ),
-                          ),
-                        ),
-                        Opacity(
-                          opacity: _logoOpacity.value,
-                          child: Transform.scale(
-                            scale: _logoScale.value,
-                            child: Image.asset(
-                              'assets/pulse_logo.png',
-                              width: 116,
-                              height: 116,
-                              fit: BoxFit.contain,
-                            ),
-                          ),
-                        ),
-                      ],
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _fadeOut,
+    child: IgnorePointer(
+      ignoring: _controller.value >= 1,
+      child: ColoredBox(
+        color: const Color(0xFF0E0E12),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 190,
+                height: 122,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CustomPaint(
+                      size: const Size(190, 92),
+                      painter: _PulseWavePainter(
+                        controller: _controller,
+                        color: const Color(0xFFE3264F),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  SizedBox(
-                    height: 40,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: List.generate('PULSE'.length, (index) {
-                        final start = index * 0.13;
-                        final reveal = ((nameProgress - start) / 0.42)
-                            .clamp(0.0, 1.0);
-                        return Opacity(
-                          opacity: reveal,
-                          child: Transform.translate(
-                            offset: Offset(0, (1 - reveal) * 9),
-                            child: Text(
-                              'PULSE'[index],
-                              style: const TextStyle(
-                                color: Color(0xFFF5F5F7),
-                                fontSize: 27,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 5,
-                                decoration: TextDecoration.none,
-                                decorationColor: Colors.transparent,
+                    AnimatedBuilder(
+                      animation: _controller,
+                      child: Image.asset(
+                        'assets/pulse_logo.png',
+                        width: 116,
+                        height: 116,
+                        fit: BoxFit.contain,
+                      ),
+                      builder: (context, child) => Opacity(
+                        opacity: _logoOpacity.value,
+                        child: Transform.scale(
+                          scale: _logoScale.value,
+                          child: child,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Transform.translate(
+                offset: const Offset(0, -4),
+                child: SizedBox(
+                  height: 38,
+                  child: AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
+                      final nameProgress =
+                          ((_controller.value - 0.60) / 0.34).clamp(0.0, 1.0);
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: List.generate('PULSE'.length, (index) {
+                          final start = index * 0.10;
+                          final reveal = ((nameProgress - start) / 0.40)
+                              .clamp(0.0, 1.0);
+                          return Opacity(
+                            opacity: reveal,
+                            child: Transform.translate(
+                              offset: Offset(0, (1 - reveal) * 7),
+                              child: Text(
+                                'PULSE'[index],
+                                style: const TextStyle(
+                                  color: Color(0xFFF5F5F7),
+                                  fontFamily: 'sans-serif-black',
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 4.4,
+                                  decoration: TextDecoration.none,
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      }),
-                    ),
+                          );
+                        }),
+                      );
+                    },
                   ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
         ),
-      );
-    },
+      ),
+    ),
   );
 }
 
 class _PulseWavePainter extends CustomPainter {
-  const _PulseWavePainter({required this.progress, required this.color});
+  const _PulseWavePainter({
+    required this.controller,
+    required this.color,
+  }) : super(repaint: controller);
 
-  final double progress;
+  final Animation<double> controller;
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final progress = controller.value;
     final morph = Curves.easeInOutCubic.transform(
-      ((progress - 0.34) / 0.32).clamp(0.0, 1.0),
+      ((progress - 0.30) / 0.32).clamp(0.0, 1.0),
     );
+    final barsOpacity = (1 - (progress / 0.62)).clamp(0.0, 1.0);
+    if (barsOpacity <= 0) return;
 
-    // The logo contains three vertical waveform bars. Their final proportions
-    // are matched here so the animated bars line up with the mark underneath.
     const finalBars = <({double x, double height, double width})>[
       (x: -12.3, height: 26.0, width: 11.3),
       (x: 1.3, height: 58.0, width: 15.9),
@@ -159,7 +173,7 @@ class _PulseWavePainter extends CustomPainter {
     ];
 
     final paint = Paint()
-      ..color = color.withValues(alpha: 1 - morph * 0.18)
+      ..color = color.withValues(alpha: barsOpacity * (1 - morph * 0.18))
       ..strokeCap = StrokeCap.round;
 
     final centerX = size.width / 2;
@@ -187,5 +201,5 @@ class _PulseWavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _PulseWavePainter oldDelegate) =>
-      oldDelegate.progress != progress || oldDelegate.color != color;
+      oldDelegate.controller != controller || oldDelegate.color != color;
 }
