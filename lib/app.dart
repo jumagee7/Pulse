@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models/track.dart';
 import 'screens/discover_screen.dart';
@@ -114,6 +115,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_requestBatteryExemptionOnFirstLaunch());
+    });
     pulseThemePalette.addListener(_onWidgetThemeChanged);
     widget.handler.setQueueExtender(_extendOnlineQueue);
     _lastIndexedDownloadCount = widget.handler.downloads.downloadedTracks().length;
@@ -160,6 +164,27 @@ class _PulseAppShellState extends State<_PulseAppShell>
       (_) => unawaited(_persistPlaybackSnapshot()),
     );
     _scanMedia();
+  }
+
+  Future<void> _requestBatteryExemptionOnFirstLaunch() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      const promptKey = 'battery_exemption_prompted_v1';
+      if (preferences.getBool(promptKey) == true) return;
+
+      if (await BatteryService.isIgnoringOptimizations()) {
+        await preferences.setBool(promptKey, true);
+        return;
+      }
+
+      // Ask once on first launch. The user remains in control of the
+      // Android system permission; the Settings screen keeps a manual route.
+      final opened = await BatteryService.requestIgnoreOptimizations();
+      if (opened) await preferences.setBool(promptKey, true);
+    } catch (error) {
+      debugPrint('Pulse could not request battery exemption: $error');
+    }
   }
 
   @override
