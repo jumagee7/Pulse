@@ -50,6 +50,7 @@ class MainActivity : AudioServiceActivity() {
                             result.success(isIgnoringBatteryOptimizations())
                         "requestIgnoreBatteryOptimizations" ->
                             result.success(requestIgnoreBatteryOptimizations())
+                        "openAppDetailsSettings" -> result.success(openAppDetailsSettings())
                         "copyForCast" -> {
                             val rawUri = call.argument<String>("uri")
                                 ?: error("A media URI is required.")
@@ -399,6 +400,18 @@ class MainActivity : AudioServiceActivity() {
     private fun isIgnoringBatteryOptimizations(): Boolean =
         getSystemService(PowerManager::class.java)
             ?.isIgnoringBatteryOptimizations(packageName) == true
+
+    private fun openAppDetailsSettings(): Boolean = try {
+        startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            ),
+        )
+        true
+    } catch (error: Exception) {
+        false
+    }
 
     private fun requestIgnoreBatteryOptimizations(): Boolean {
         val powerManager = getSystemService(PowerManager::class.java) ?: return false
