@@ -24,6 +24,19 @@ class BatteryService {
     }
   }
 
+  /// Opens Pulse's Android App Info page so the user can disable
+  /// Android's automatic pause/unused-app restriction manually.
+  static Future<bool> openAppDetailsSettings() async {
+    if (!isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openAppDetailsSettings') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Opens Android's battery-optimization exemption prompt (or the
   /// optimization settings list on devices without the prompt).
   static Future<bool> requestIgnoreOptimizations() async {
