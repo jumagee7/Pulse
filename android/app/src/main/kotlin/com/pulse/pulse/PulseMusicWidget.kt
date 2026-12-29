@@ -160,6 +160,21 @@ class PulseMusicWidget : AppWidgetProvider() {
                     "setBackgroundTintList",
                     ColorStateList.valueOf(accent),
                 )
+                // Material 3 tonal surfaces keep secondary controls subtle
+                // while matching the phone's dynamic wallpaper palette.
+                val tonalControl = ColorStateList.valueOf(
+                    ColorUtils.setAlphaComponent(accent, 0x2B),
+                )
+                views.setColorStateList(
+                    R.id.widget_previous,
+                    "setBackgroundTintList",
+                    tonalControl,
+                )
+                views.setColorStateList(
+                    R.id.widget_next,
+                    "setBackgroundTintList",
+                    tonalControl,
+                )
             }
 
             val bitmap = readArtwork(context)
@@ -193,6 +208,19 @@ class PulseMusicWidget : AppWidgetProvider() {
                     },
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val tonalControl = ColorStateList.valueOf(
+                        ColorUtils.setAlphaComponent(accent, 0x2B),
+                    )
+                    views.setColorStateList(
+                        R.id.widget_shuffle,
+                        "setBackgroundTintList",
+                        tonalControl,
+                    )
+                    views.setColorStateList(
+                        R.id.widget_repeat,
+                        "setBackgroundTintList",
+                        tonalControl,
+                    )
                     views.setColorStateList(
                         R.id.widget_progress,
                         "setProgressTintList",
