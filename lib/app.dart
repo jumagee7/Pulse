@@ -757,25 +757,35 @@ class _PulseAppShellState extends State<_PulseAppShell>
     final generation = ++_onlineQueueGeneration;
     try {
       await _requestNotificationPermission();
-      final actualQueue = queue.isEmpty ? [track] : queue;
-      final index = actualQueue.indexWhere(
+      final sourceQueue = queue.isEmpty ? <Track>[track] : queue;
+      final selectedIndex = sourceQueue.indexWhere(
         (candidate) => candidate.id == track.id,
       );
+
+      // A direct selection starts a fresh queue at the selected track.
+      // Discard everything before it; retain only the selected track and
+      // tracks that follow it in the source list.
+      final actualQueue = selectedIndex < 0
+          ? <Track>[track, ...sourceQueue]
+          : <Track>[track, ...sourceQueue.skip(selectedIndex + 1)];
 
       // A one-track queue means the listener selected an individual song.
       // In that case Pulse owns queue generation and must restore its radio
       // extender (Discover may previously have installed its endless-feed
       // extender or cleared the callback). Curated feed playback keeps its
       // feed-specific extender.
-      final isSingleSongRadio = actualQueue.length == 1 && track.videoId != null;
+      final isSingleSongRadio =
+          actualQueue.length == 1 && track.videoId != null;
       if (isSingleSongRadio) {
         widget.handler.setQueueExtender(_extendOnlineQueue);
       }
 
-      await widget.handler.playTracks(actualQueue, index < 0 ? 0 : index);
+      await widget.handler.playTracks(actualQueue, 0);
       // Start building song radio immediately after playback begins. The
       // recommendation request runs in the background and never delays audio.
-      if (isSingleSongRadio && mounted && generation == _onlineQueueGeneration) {
+      if (isSingleSongRadio &&
+          mounted &&
+          generation == _onlineQueueGeneration) {
         unawaited(_extendOnlineQueue());
       }
     } on PlayerException catch (error) {
@@ -1491,9 +1501,14 @@ class _PulseAppShellState extends State<_PulseAppShell>
   }
 
   Future<void> _showQueue() async {
-    final currentId = (await widget.handler.mediaItem.first)?.id;
-    final queue = widget.handler.queuedTracks;
-    if (!mounted) return;
+    final queue = List<Track>.from(widget.handler.queuedTracks);
+    final initialIndex = widget.handler.currentIndex ?? 0;
+    if (!mounted || queue.isEmpty) return;
+
+    // Use a keyed row rather than estimating item heights. The queue has a
+    // header and variable-height text, so index * a fixed row height can land
+    // above or below the active track.
+    final activeTrackKey = GlobalKey();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1503,58 +1518,87 @@ class _PulseAppShellState extends State<_PulseAppShell>
           expand: false,
           initialChildSize: 0.65,
           maxChildSize: 0.9,
-          builder: (context, controller) => ListView(
-            controller: controller,
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-            children: [
-              const Text(
-                'Up next',
-                style: TextStyle(
-                  color: pulseText,
-                  fontSize: 21,
-                  fontWeight: FontWeight.w800,
+          builder: (context, controller) => StreamBuilder<MediaItem?>(
+            stream: widget.handler.mediaItem,
+            builder: (context, mediaSnapshot) {
+              final streamedId = mediaSnapshot.data?.id;
+              final fallbackId = initialIndex >= 0 && initialIndex < queue.length
+                  ? queue[initialIndex].id
+                  : null;
+              final currentId = streamedId ?? fallbackId;
+
+              // This runs after the new active row has been laid out. It also
+              // runs again when the current MediaItem changes while the sheet
+              // remains open.
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final targetContext = activeTrackKey.currentContext;
+                if (targetContext == null) return;
+                Scrollable.ensureVisible(
+                  targetContext,
+                  alignment: 0.25,
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeOutCubic,
+                );
+              });
+
+              return StreamBuilder<PlaybackState>(
+                stream: widget.handler.playbackState,
+                builder: (context, playbackSnapshot) => ListView(
+                  controller: controller,
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                  children: [
+                    const Text(
+                      'Up next',
+                      style: TextStyle(
+                        color: pulseText,
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    for (var index = 0; index < queue.length; index++)
+                      Builder(
+                        builder: (context) {
+                          final isCurrent = queue[index].id == currentId;
+                          final isActivelyPlaying =
+                              isCurrent && (playbackSnapshot.data?.playing ?? false);
+                          return ListTile(
+                            key: isCurrent ? activeTrackKey : ValueKey(queue[index].id),
+                            contentPadding: EdgeInsets.zero,
+                            leading: isActivelyPlaying
+                                ? PulsePlayingIndicator(size: 20, color: pulseRed)
+                                : Icon(
+                                    isCurrent
+                                        ? Icons.graphic_eq
+                                        : Icons.music_note,
+                                    color: isCurrent ? pulseRed : pulseMuted,
+                                  ),
+                            title: Text(
+                              queue[index].title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: pulseText),
+                            ),
+                            subtitle: Text(
+                              queue[index].artist,
+                              style: const TextStyle(color: pulseMuted),
+                            ),
+                            onTap: () {
+                              Navigator.pop(context);
+                              widget.handler.skipToQueueItem(index);
+                            },
+                          );
+                        },
+                      ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 12),
-              for (var index = 0; index < queue.length; index++)
-                StreamBuilder<PlaybackState>(
-                  stream: widget.handler.playbackState,
-                  builder: (context, playbackSnapshot) {
-                    final isCurrent = queue[index].id == currentId;
-                    final isActivelyPlaying =
-                        isCurrent && (playbackSnapshot.data?.playing ?? false);
-                    return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: isActivelyPlaying
-                      ? PulsePlayingIndicator(size: 20, color: pulseRed)
-                      : Icon(
-                          isCurrent ? Icons.graphic_eq : Icons.music_note,
-                          color: isCurrent ? pulseRed : pulseMuted,
-                        ),
-                  title: Text(
-                    queue[index].title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: pulseText),
-                  ),
-                  subtitle: Text(
-                    queue[index].artist,
-                    style: const TextStyle(color: pulseMuted),
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    widget.handler.skipToQueueItem(index);
-                  },
-                    );
-                  },
-                ),
-            ],
+              );
+            },
           ),
         ),
       ),
     );
   }
-
   void _showMessage(String message) {
     if (!mounted) return;
     _logDiagnosticEvent('ui: $message');
