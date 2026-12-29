@@ -710,7 +710,6 @@ class PulseAudioHandler extends BaseAudioHandler
       _tracks.map(_audioSourceFor).toList(),
       initialIndex: _pendingInitialIndex.clamp(0, _tracks.length - 1).toInt(),
       initialPosition: _pendingInitialPosition,
-      useLazyPreparation: true,
     );
     if (_pendingShuffleEnabled) {
       await _player.shuffle();
