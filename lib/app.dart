@@ -153,10 +153,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
         _lastWidgetPositionSecond = second;
         unawaited(_updateHomeWidget());
       }
-      final bucket = position.inSeconds ~/ 5;
-      if (bucket == _lastSavedPositionBucket) return;
-      _lastSavedPositionBucket = bucket;
-      unawaited(_persistPlaybackSnapshot());
+      // The audio service owns periodic playback checkpoints. The UI only
+      // refreshes the widget presentation here.
     });
     _shuffleSubscription = widget.handler.player.shuffleModeEnabledStream
         .listen((_) => unawaited(_persistPlaybackSnapshot()));
