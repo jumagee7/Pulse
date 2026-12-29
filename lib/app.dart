@@ -241,6 +241,47 @@ class _PulseAppShellState extends State<_PulseAppShell>
   String? _mediaItemArtworkMediaUri(MediaItem? item) =>
       item?.extras?['path'] as String?;
 
+  Future<Uint8List?> _loadWidgetArtwork(
+    String? artworkUri,
+    String? mediaUri,
+  ) async {
+    final uri = artworkUri == null ? null : Uri.tryParse(artworkUri);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      try {
+        final request = await client.getUrl(uri).timeout(
+          const Duration(seconds: 8),
+        );
+        final response = await request.close().timeout(
+          const Duration(seconds: 10),
+        );
+        if (response.statusCode != HttpStatus.ok) return null;
+        final bytes = BytesBuilder(copy: false);
+        var total = 0;
+        await for (final chunk in response) {
+          total += chunk.length;
+          if (total > 8 * 1024 * 1024) return null;
+          bytes.add(chunk);
+        }
+        final result = bytes.takeBytes();
+        return result.isEmpty ? null : result;
+      } catch (error) {
+        debugPrint('Pulse could not download online artwork: $error');
+        return null;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    // Native lookup checks artwork embedded in this exact audio file first,
+    // then MediaStore's album-art fallback and its media thumbnail.
+    return _mediaCatalog.loadArtwork(
+      artworkUri,
+      mediaUri: mediaUri,
+      preferExactArtwork: false,
+    );
+  }
+
   Future<void> _updateHomeWidget() async {
     if (!Platform.isAndroid) return;
 
@@ -256,11 +297,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
       _widgetArtworkNeedsUpdate = true;
       _widgetArtworkLoad = artworkUri == null && mediaUri == null
           ? null
-          : _mediaCatalog.loadArtwork(
-              artworkUri,
-              mediaUri: mediaUri,
-              preferExactArtwork: true,
-            );
+          : _loadWidgetArtwork(artworkUri, mediaUri);
     }
 
     final artworkGeneration = _widgetArtworkGeneration;
