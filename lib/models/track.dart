@@ -30,6 +30,16 @@ class Track {
   bool get isYoutube => videoId != null;
   bool get isDownloaded => downloadPath != null;
 
+  /// Preferred visible artwork: explicit artwork first, then the YouTube
+  /// thumbnail for online tracks. Widgets still render the Pulse mark if
+  /// neither source can be loaded.
+  String? get displayArtworkUri {
+    final explicit = artworkUri?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final id = videoId;
+    return id == null ? null : 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+  }
+
   MediaItem toMediaItem() => MediaItem(
     id: id,
     title: title,
@@ -39,9 +49,8 @@ class Track {
     // The native drawable is a dark Pulse-branded fallback, not a white
     // empty-artwork placeholder. Real track artwork takes precedence.
     artUri: Uri.parse(
-      artworkUri?.trim().isNotEmpty == true
-          ? artworkUri!.trim()
-          : 'android.resource://com.pulse.pulse/drawable/pulse_notification_artwork',
+      displayArtworkUri ??
+          'android.resource://com.pulse.pulse/drawable/pulse_notification_artwork',
     ),
     duration: Duration(milliseconds: durationMs),
     extras: {'path': path, if (videoId != null) 'videoId': videoId},
