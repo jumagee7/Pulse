@@ -93,7 +93,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
   int _nowPlayingReturnTab = 0;
   int _onlineQueueGeneration = 0;
   final Set<int> _onlineQueueRequestsInFlight = <int>{};
-  int _lastSavedPositionBucket = -1;
   int _lastVideoPositionBucket = -1;
   String? _loadingError;
   String? _mediaAccessMessage;
@@ -505,7 +504,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
           _ => LoopMode.off,
         },
       );
-      _lastSavedPositionBucket = position.inSeconds ~/ 5;
       unawaited(_restoreEqualizerSettings());
     } on PlayerException catch (error) {
       _showMessage('Could not restore the last track: ${error.message}');
@@ -559,7 +557,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
     try {
       await widget.handler.persistPlaybackSession();
       final position = widget.handler.player.position;
-      _lastSavedPositionBucket = position.inSeconds ~/ 5;
       _playbackSaveUnavailable = false;
     } catch (error) {
       if (!_playbackSaveUnavailable) {
