@@ -439,7 +439,31 @@ class _PulseAppShellState extends State<_PulseAppShell>
     final restoredTracks = <Track>[];
     for (final savedTrack in snapshot.tracks) {
       final availableTrack = availableTracks[savedTrack.id];
-      if (availableTrack == null) continue;
+      if (availableTrack == null) {
+        // Online queue entries are not part of the device MediaStore scan.
+        // Keep their stable YouTube identity so the audio service can resolve
+        // a fresh stream URL when playback is resumed.
+        if (savedTrack.videoId != null) {
+          final savedDownload = savedTrack.downloadPath;
+          restoredTracks.add(
+            Track(
+              id: savedTrack.id,
+              title: savedTrack.title,
+              artist: savedTrack.artist,
+              path: savedTrack.path,
+              durationMs: savedTrack.durationMs,
+              artworkUri: savedTrack.artworkUri,
+              videoId: savedTrack.videoId,
+              downloadPath: savedDownload != null &&
+                      File(savedDownload).existsSync()
+                  ? savedDownload
+                  : null,
+            ),
+          );
+        }
+        continue;
+      }
+      final savedDownload = savedTrack.downloadPath;
       restoredTracks.add(
         Track(
           id: availableTrack.id,
@@ -450,7 +474,11 @@ class _PulseAppShellState extends State<_PulseAppShell>
               ? availableTrack.durationMs
               : savedTrack.durationMs,
           artworkUri: availableTrack.artworkUri ?? savedTrack.artworkUri,
-          videoId: availableTrack.videoId,
+          videoId: availableTrack.videoId ?? savedTrack.videoId,
+          downloadPath: availableTrack.downloadPath ??
+              (savedDownload != null && File(savedDownload).existsSync()
+                  ? savedDownload
+                  : null),
         ),
       );
     }
@@ -551,6 +579,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         durationMs: duration.inMilliseconds,
         artworkUri: currentTrack.artworkUri,
         videoId: currentTrack.videoId,
+        downloadPath: currentTrack.downloadPath,
       );
     }
     final position = widget.handler.player.position;
