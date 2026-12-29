@@ -887,7 +887,7 @@ class _PulseMiniPlayerState extends State<PulseMiniPlayer>
                                                     item.extras?['path']
                                                         as String?,
                                                 borderRadius: 8,
-                                                preferExactArtwork: true,
+                                                preferExactArtwork: false,
                                               ),
                                               const SizedBox(width: 11),
                                               Expanded(
