@@ -164,7 +164,7 @@ class HomeScreen extends StatelessWidget {
                         return _CuratedCard(
                           title: track.title,
                           subtitle: track.artist,
-                          artworkUri: track.artworkUri,
+                          artworkUri: track.displayArtworkUri,
                           mediaUri: track.path,
                           seed: track.id.hashCode,
                           onTap: () => onPlay(track, tracks),
@@ -182,7 +182,7 @@ class HomeScreen extends StatelessWidget {
                             '${playlist.trackIds.length} ${playlist.trackIds.length == 1 ? 'track' : 'tracks'}',
                         artworkUri: playlistTracks.isEmpty
                             ? null
-                            : playlistTracks.first.artworkUri,
+                            : playlistTracks.first.displayArtworkUri,
                         mediaUri: playlistTracks.isEmpty
                             ? null
                             : playlistTracks.first.path,
@@ -325,7 +325,7 @@ class _JumpBackCard extends StatelessWidget {
             PulseArtwork(
               size: 46,
               seed: track.id.hashCode,
-              artworkUri: track.artworkUri,
+              artworkUri: track.displayArtworkUri,
               mediaUri: track.path,
             ),
             const SizedBox(width: 9),
@@ -470,7 +470,7 @@ class PulseSongCard extends StatelessWidget {
                   PulseArtwork(
                     size: 56,
                     seed: track.id.hashCode,
-                    artworkUri: track.artworkUri,
+                    artworkUri: track.displayArtworkUri,
                     mediaUri: track.path,
                     borderRadius: 12,
                     preferExactArtwork: true,
@@ -825,7 +825,7 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryScreenState extends State<LibraryScreen> {
   Track? _playlistArtworkTrack(PulsePlaylist playlist) {
     for (final track in widget.tracks) {
-      if (playlist.trackIds.contains(track.id) && track.artworkUri != null) {
+      if (playlist.trackIds.contains(track.id) && track.displayArtworkUri != null) {
         return track;
       }
     }
@@ -908,7 +908,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ? ListView.builder(physics: const AlwaysScrollableScrollPhysics(), padding: EdgeInsets.fromLTRB(20,0,20,widget.bottomContentInset), itemCount: widget.playlists.isEmpty ? 1 : widget.playlists.length, itemBuilder: (context,index) {
                       if (widget.playlists.isEmpty) return _CollectionCard(icon: Icons.add_rounded,title:'Create your first playlist',subtitle:'Group songs for any mood',color:pulseRed,onTap:widget.onCreatePlaylist);
                       final playlist=widget.playlists[index]; final art=_playlistArtworkTrack(playlist);
-                      return _CollectionCard(icon:Icons.queue_music_rounded,title:playlist.name,subtitle:'${playlist.trackIds.length} ${playlist.trackIds.length==1?'track':'tracks'}  •  On this device',color:pulseRed,seed:playlist.id.hashCode,artworkUri:art?.artworkUri,mediaUri:art?.path,onTap:()=>widget.onPlaylistTap(playlist));
+                      return _CollectionCard(icon:Icons.queue_music_rounded,title:playlist.name,subtitle:'${playlist.trackIds.length} ${playlist.trackIds.length==1?'track':'tracks'}  •  On this device',color:pulseRed,seed:playlist.id.hashCode,artworkUri:art?.displayArtworkUri,mediaUri:art?.path,onTap:()=>widget.onPlaylistTap(playlist));
                     })
                   : visibleTracks.isEmpty
                   ? ListView(physics:const AlwaysScrollableScrollPhysics(),padding:EdgeInsets.fromLTRB(20,0,20,widget.bottomContentInset),children:[_ScreenEmpty(icon:widget.showDownloads?Icons.download_outlined:widget.showLiked?Icons.favorite_border:Icons.library_music,title:widget.showDownloads?'No downloads yet':widget.showLiked?'No liked songs yet':'Your library is empty',message:widget.showDownloads?'Download songs from Discover to play them offline.':widget.showLiked?'Use a song’s actions to add it to Liked Songs.':'Scan your device to find audio files.')])
