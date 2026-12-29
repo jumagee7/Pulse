@@ -77,6 +77,11 @@ class PulseAudioHandler extends BaseAudioHandler
   Future<void> _sessionWriteQueue = Future<void>.value();
   Future<bool>? _sessionRestoreFuture;
   bool _sessionRestoreAttempted = false;
+  bool _sourcesLoaded = false;
+  int _pendingInitialIndex = 0;
+  Duration _pendingInitialPosition = Duration.zero;
+  bool _pendingShuffleEnabled = false;
+  LoopMode _pendingLoopMode = LoopMode.off;
   int _lastPersistedPositionBucket = -1;
   List<Track> _tracks = const [];
   List<Track>? _libraryTracks;
@@ -199,6 +204,9 @@ class PulseAudioHandler extends BaseAudioHandler
       _tracks.map(_audioSourceFor).toList(),
       initialIndex: initialIndex,
     );
+    _sourcesLoaded = true;
+    _pendingInitialIndex = initialIndex;
+    _pendingInitialPosition = Duration.zero;
     await publishTrackMetadata(_tracks[initialIndex]);
     await _persistPlaybackSession();
     await _player.play();
@@ -218,19 +226,15 @@ class PulseAudioHandler extends BaseAudioHandler
     _tracks = List.unmodifiable(tracks);
     _sessionRestoreAttempted = true;
     queue.add(_tracks.map((track) => track.toMediaItem()).toList());
-    await _player.setAudioSources(
-      _tracks.map(_audioSourceFor).toList(),
-      initialIndex: initialIndex,
-      initialPosition: initialPosition,
-    );
-    if (shuffleEnabled) {
-      await _player.shuffle();
-      await _player.setShuffleModeEnabled(true);
-    }
-    await _player.setLoopMode(loopMode);
-    _broadcastState(_player.playbackEvent);
+    // Hydrate the saved queue without preparing the network source. Preparing
+    // a YouTube source here can block app startup for the extractor timeout.
+    // The actual source is prepared only after an explicit Play action.
+    _sourcesLoaded = false;
+    _pendingInitialIndex = initialIndex;
+    _pendingInitialPosition = initialPosition;
+    _pendingShuffleEnabled = shuffleEnabled;
+    _pendingLoopMode = loopMode;
     await publishTrackMetadata(_tracks[initialIndex]);
-    await _persistPlaybackSession();
   }
 
   Future<void> playNext(Track track) async {
@@ -365,8 +369,12 @@ class PulseAudioHandler extends BaseAudioHandler
 
   Future<void> toggle() async {
     if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
-      final restored = await _restoreSavedSession(autoplay: true);
-      if (restored) return;
+      final restored = await _restoreSavedSession();
+      if (restored) {
+        await _ensureAudioSourcesLoaded();
+        await _player.play();
+        return;
+      }
     }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.togglePlayback(this);
@@ -406,13 +414,14 @@ class PulseAudioHandler extends BaseAudioHandler
   @override
   Future<void> play() async {
     if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
-      final restored = await _restoreSavedSession(autoplay: true);
-      if (restored) return;
+      final restored = await _restoreSavedSession();
+      if (!restored) return;
     }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.playOnCast(this);
       return;
     }
+    await _ensureAudioSourcesLoaded();
     await _player.play();
     unawaited(_persistPlaybackSession());
   }
@@ -443,6 +452,7 @@ class PulseAudioHandler extends BaseAudioHandler
       await PulseCastService.instance.seekOnCast(position);
       return;
     }
+    if (_tracks.isNotEmpty) await _ensureAudioSourcesLoaded();
     await _player.seek(position);
     await _persistPlaybackSession();
   }
@@ -454,8 +464,9 @@ class PulseAudioHandler extends BaseAudioHandler
     }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.skipNext(this);
-    } else if (_player.hasNext) {
-      await _player.seekToNext();
+    } else if (_tracks.isNotEmpty) {
+      await _ensureAudioSourcesLoaded();
+      if (_player.hasNext) await _player.seekToNext();
       await _player.play();
     }
     await _persistPlaybackSession();
@@ -469,6 +480,9 @@ class PulseAudioHandler extends BaseAudioHandler
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.skipPrevious(this);
       return;
+    }
+    if (_tracks.isNotEmpty && !_sourcesLoaded) {
+      await _ensureAudioSourcesLoaded();
     }
     if (_player.position > const Duration(seconds: 3)) {
       await _player.seek(Duration.zero);
@@ -488,6 +502,7 @@ class PulseAudioHandler extends BaseAudioHandler
       );
       return;
     }
+    await _ensureAudioSourcesLoaded();
     await _player.seek(Duration.zero, index: index);
     await _persistPlaybackSession();
     await _player.play();
@@ -600,13 +615,19 @@ class PulseAudioHandler extends BaseAudioHandler
 
   Future<bool> _restoreSavedSession({bool autoplay = false}) async {
     if (_tracks.isNotEmpty) {
-      if (autoplay && !_player.playing) await _player.play();
+      if (autoplay && !_player.playing) {
+        await _ensureAudioSourcesLoaded();
+        await _player.play();
+      }
       return true;
     }
     final pending = _sessionRestoreFuture;
     if (pending != null) {
       final restored = await pending;
-      if (restored && autoplay && !_player.playing) await _player.play();
+      if (restored && autoplay && !_player.playing) {
+        await _ensureAudioSourcesLoaded();
+        await _player.play();
+      }
       return restored;
     }
     if (_sessionRestoreAttempted) return false;
@@ -647,7 +668,10 @@ class PulseAudioHandler extends BaseAudioHandler
             _ => LoopMode.off,
           },
         );
-        if (autoplay) await _player.play();
+        if (autoplay) {
+          await _ensureAudioSourcesLoaded();
+          await _player.play();
+        }
         _logDiagnostic(
           'restored saved playback session: ${restoredTracks[currentIndex].id} at ${position.inSeconds}s',
         );
@@ -663,6 +687,24 @@ class PulseAudioHandler extends BaseAudioHandler
     } finally {
       _sessionRestoreFuture = null;
     }
+  }
+
+  Future<void> _ensureAudioSourcesLoaded() async {
+    if (_sourcesLoaded) return;
+    if (_tracks.isEmpty) return;
+    await _player.setAudioSources(
+      _tracks.map(_audioSourceFor).toList(),
+      initialIndex: _pendingInitialIndex.clamp(0, _tracks.length - 1),
+      initialPosition: _pendingInitialPosition,
+      useLazyPreparation: true,
+    );
+    if (_pendingShuffleEnabled) {
+      await _player.shuffle();
+      await _player.setShuffleModeEnabled(true);
+    }
+    await _player.setLoopMode(_pendingLoopMode);
+    _sourcesLoaded = true;
+    _broadcastState(_player.playbackEvent);
   }
 
   Future<void> persistPlaybackSession() => _persistPlaybackSession();
