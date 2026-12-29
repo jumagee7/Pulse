@@ -432,14 +432,27 @@ class PulseMusicWidget : AppWidgetProvider() {
                         // Keep a short-lived media-session subscription so the
                         // widget follows the restored metadata and playback state
                         // even when the Flutter activity is not running.
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            try {
-                                controller.unregisterCallback(sessionCallback)
-                                browser.disconnect()
-                            } catch (error: Exception) {
-                                Log.w(TAG, "Could not close widget media connection.", error)
+                        val connectionHandler = Handler(Looper.getMainLooper())
+                        val disconnectWhenIdle = object : Runnable {
+                            override fun run() {
+                                val state = controller.playbackState?.state
+                                val isActive = state == PlaybackStateCompat.STATE_PLAYING ||
+                                    state == PlaybackStateCompat.STATE_BUFFERING
+                                if (isActive) {
+                                    // Keep the widget synchronized while the
+                                    // service is playing, even with no Activity.
+                                    connectionHandler.postDelayed(this, 15000L)
+                                } else {
+                                    try {
+                                        controller.unregisterCallback(sessionCallback)
+                                        browser.disconnect()
+                                    } catch (error: Exception) {
+                                        Log.w(TAG, "Could not close widget media connection.", error)
+                                    }
+                                }
                             }
-                        }, 15000L)
+                        }
+                        connectionHandler.postDelayed(disconnectWhenIdle, 15000L)
                     } catch (error: Exception) {
                         Log.e(TAG, "Could not send media control: $control", error)
                         browser.disconnect()
