@@ -558,58 +558,14 @@ class _PulseAppShellState extends State<_PulseAppShell>
 
   Future<void> _persistPlaybackSnapshot() async {
     if (_restoringPlayback) return;
-    final queuedTracks = widget.handler.queuedTracks;
-    final currentIndex = widget.handler.currentIndex;
-    if (queuedTracks.isEmpty ||
-        currentIndex == null ||
-        currentIndex < 0 ||
-        currentIndex >= queuedTracks.length) {
-      return;
-    }
-
-    final tracks = List<Track>.from(queuedTracks);
-    final duration = widget.handler.player.duration;
-    final currentTrack = tracks[currentIndex];
-    if (duration != null && duration.inMilliseconds > currentTrack.durationMs) {
-      tracks[currentIndex] = Track(
-        id: currentTrack.id,
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        path: currentTrack.path,
-        durationMs: duration.inMilliseconds,
-        artworkUri: currentTrack.artworkUri,
-        videoId: currentTrack.videoId,
-        downloadPath: currentTrack.downloadPath,
-      );
-    }
-    final position = widget.handler.player.position;
-    final repeatMode = switch (widget.handler.player.loopMode) {
-      LoopMode.one => 'one',
-      LoopMode.all => 'all',
-      LoopMode.off => 'off',
-    };
-    _lastSavedPositionBucket = position.inSeconds ~/ 5;
-    const savedQueueLimit = 100;
-    final firstSavedIndex = tracks.length > savedQueueLimit
-        ? (currentIndex - savedQueueLimit ~/ 2)
-              .clamp(0, tracks.length - savedQueueLimit)
-              .toInt()
-        : 0;
-    final lastSavedIndex = (firstSavedIndex + savedQueueLimit)
-        .clamp(0, tracks.length)
-        .toInt();
     try {
-      await _store.savePlaybackSnapshot(
-        tracks: tracks.sublist(firstSavedIndex, lastSavedIndex),
-        currentIndex: currentIndex - firstSavedIndex,
-        position: position,
-        shuffleEnabled: widget.handler.player.shuffleModeEnabled,
-        repeatMode: repeatMode,
-      );
+      await widget.handler.persistPlaybackSession();
+      final position = widget.handler.player.position;
+      _lastSavedPositionBucket = position.inSeconds ~/ 5;
       _playbackSaveUnavailable = false;
-    } on PlatformException catch (error) {
+    } catch (error) {
       if (!_playbackSaveUnavailable) {
-        _showMessage(error.message ?? 'Could not save playback progress.');
+        debugPrint('Pulse could not save playback progress: $error');
         _playbackSaveUnavailable = true;
       }
     }
