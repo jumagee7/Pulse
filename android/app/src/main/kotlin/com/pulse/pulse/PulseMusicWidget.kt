@@ -27,6 +27,7 @@ import android.view.KeyEvent
 import android.widget.RemoteViews
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.URL
 
 class PulseMusicWidget : AppWidgetProvider() {
     override fun onUpdate(
@@ -499,6 +500,48 @@ class PulseMusicWidget : AppWidgetProvider() {
             }
         }
 
+        private val pendingRemoteArtwork = mutableSetOf<String>()
+
+        private fun loadRemoteArtwork(context: Context, artworkUri: String) {
+            synchronized(pendingRemoteArtwork) {
+                if (!pendingRemoteArtwork.add(artworkUri)) return
+            }
+            Thread {
+                try {
+                    val connection = URL(artworkUri).openConnection().apply {
+                        connectTimeout = 8000
+                        readTimeout = 10000
+                    }
+                    val bitmap = connection.getInputStream().use {
+                        BitmapFactory.decodeStream(it)
+                    } ?: return@Thread
+                    val output = context.getFileStreamPath(ARTWORK_FILE)
+                    FileOutputStream(output).use {
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                    }
+                    bitmap.recycle()
+                    cachedArtwork = null
+                    cachedArtworkModified = 0L
+                    cachedArtworkLength = 0L
+                    Handler(Looper.getMainLooper()).post {
+                        val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        preferences.edit().putString("artworkUri", artworkUri).apply()
+                        val manager = AppWidgetManager.getInstance(context)
+                        val component = ComponentName(context, PulseMusicWidget::class.java)
+                        manager.getAppWidgetIds(component).forEach {
+                            updateWidget(context, manager, it)
+                        }
+                    }
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not download online widget artwork.", error)
+                } finally {
+                    synchronized(pendingRemoteArtwork) {
+                        pendingRemoteArtwork.remove(artworkUri)
+                    }
+                }
+            }.start()
+        }
+
         private fun updateWidgetFromController(
             context: Context,
             controller: MediaControllerCompat,
@@ -519,24 +562,29 @@ class PulseMusicWidget : AppWidgetProvider() {
             val artworkUri = metadata?.getString(MediaMetadataCompat.METADATA_KEY_ART_URI)
                 ?: metadata?.getString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI)
             if (!artworkUri.isNullOrBlank() &&
-                artworkUri != preferences.getString("artworkUri", null)
+                (artworkUri != preferences.getString("artworkUri", null) ||
+                    !context.getFileStreamPath(ARTWORK_FILE).exists())
             ) {
-                try {
-                    val bitmap = context.contentResolver
-                        .openInputStream(Uri.parse(artworkUri))
-                        ?.use { BitmapFactory.decodeStream(it) }
-                    if (bitmap != null) {
-                        FileOutputStream(context.getFileStreamPath(ARTWORK_FILE)).use {
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                if (artworkUri.startsWith("https://") || artworkUri.startsWith("http://")) {
+                    loadRemoteArtwork(context, artworkUri)
+                } else {
+                    try {
+                        val bitmap = context.contentResolver
+                            .openInputStream(Uri.parse(artworkUri))
+                            ?.use { BitmapFactory.decodeStream(it) }
+                        if (bitmap != null) {
+                            FileOutputStream(context.getFileStreamPath(ARTWORK_FILE)).use {
+                                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                            }
+                            bitmap.recycle()
+                            cachedArtwork = null
+                            cachedArtworkModified = 0L
+                            cachedArtworkLength = 0L
+                            editor.putString("artworkUri", artworkUri)
                         }
-                        bitmap.recycle()
-                        cachedArtwork = null
-                        cachedArtworkModified = 0L
-                        cachedArtworkLength = 0L
-                        editor.putString("artworkUri", artworkUri)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Could not refresh widget artwork from media session.", error)
                     }
-                } catch (error: Exception) {
-                    Log.w(TAG, "Could not refresh widget artwork from media session.", error)
                 }
             }
             if (state != null) {
