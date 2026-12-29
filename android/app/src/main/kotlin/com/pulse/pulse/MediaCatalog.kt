@@ -11,15 +11,89 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 object MediaCatalog {
     // Album art is shared by many tracks. Cache it by album-art URI so a
     // library list does not reopen and decode the same cover for every row.
+    private const val MEMORY_CACHE_KB = 24 * 1024
+    private const val DISK_CACHE_MAX_BYTES = 96L * 1024L * 1024L
+    private val artworkLock = Any()
+    private var cacheWriteCount = 0
+
+    // Resized cover bytes stay in memory for repeated row builds.
+    private val artworkMemoryCache = object : LruCache<String, ByteArray>(MEMORY_CACHE_KB) {
+        override fun sizeOf(key: String, value: ByteArray): Int =
+            (value.size / 1024).coerceAtLeast(1)
+    }
+
+    // Album-art URIs are shared across tracks; keep their source bytes too.
     private val albumArtworkCache = object : LruCache<String, ByteArray>(8 * 1024) {
         override fun sizeOf(key: String, value: ByteArray): Int =
             (value.size / 1024).coerceAtLeast(1)
+    }
+
+    private fun artworkCacheKey(
+        artworkUri: String?,
+        mediaUri: String?,
+        preferExactArtwork: Boolean,
+    ): String {
+        val identity = "v2|${artworkUri.orEmpty()}|${mediaUri.orEmpty()}|$preferExactArtwork"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun cachedArtwork(context: Context, key: String): ByteArray? {
+        artworkMemoryCache.get(key)?.let { return it }
+        val file = File(File(context.cacheDir, "pulse_artwork"), "$key.bin")
+        if (!file.isFile || file.length() <= 0L) return null
+        return try {
+            val bytes = file.readBytes()
+            if (bytes.isEmpty()) return null
+            artworkMemoryCache.put(key, bytes)
+            file.setLastModified(System.currentTimeMillis())
+            bytes
+        } catch (error: Exception) {
+            null
+        }
+    }
+
+    private fun cacheArtwork(context: Context, key: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        artworkMemoryCache.put(key, bytes)
+        val directory = File(context.cacheDir, "pulse_artwork")
+        if (!directory.exists() && !directory.mkdirs()) return
+        val destination = File(directory, "$key.bin")
+        val temporary = File(directory, "$key.tmp")
+        try {
+            synchronized(artworkLock) {
+                temporary.writeBytes(bytes)
+                if (!temporary.renameTo(destination)) {
+                    temporary.copyTo(destination, overwrite = true)
+                    temporary.delete()
+                }
+                cacheWriteCount++
+                if (cacheWriteCount % 12 == 0) trimArtworkDiskCache(directory)
+            }
+        } catch (error: Exception) {
+            temporary.delete()
+        }
+    }
+
+    private fun trimArtworkDiskCache(directory: File) {
+        val files = directory.listFiles()?.filter { it.isFile && it.extension == "bin" }
+            ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= DISK_CACHE_MAX_BYTES) return
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (total <= DISK_CACHE_MAX_BYTES) break
+            val length = file.length()
+            if (file.delete()) total -= length
+        }
     }
 
     private fun audioCollection() =
@@ -42,23 +116,20 @@ object MediaCatalog {
         mediaUri: String?,
         preferExactArtwork: Boolean,
     ): ByteArray? {
-        if (preferExactArtwork) {
-            // Do not use MediaStore thumbnails here: Android commonly
-            // supplies the shared album cover for every track in an album.
-            // Exact mode must return only artwork embedded in this audio file.
+        val cacheKey = artworkCacheKey(artworkUri, mediaUri, preferExactArtwork)
+        cachedArtwork(context, cacheKey)?.let { return it }
+
+        val resolved = if (preferExactArtwork) {
+            // Exact mode returns only artwork embedded in this audio file.
             embeddedArtwork(context, mediaUri)?.let { scaledArtwork(it) }
-                ?.let { return it }
-            return null
+        } else {
+            // Preserve priority: embedded cover, MediaStore album art, thumbnail.
+            embeddedArtwork(context, mediaUri)?.let { scaledArtwork(it) }
+                ?: albumArtBytes(context, artworkUri)?.let { scaledArtwork(it) }
+                ?: thumbnailArtwork(context, mediaUri)
         }
-        // Prefer the artwork embedded in this exact audio file. MediaStore's
-        // album-art URI is album-scoped and can be stale or incorrectly shared
-        // between tracks after tags/library changes. Use it only as fallback.
-        embeddedArtwork(context, mediaUri)?.let { scaledArtwork(it) }
-            ?.let { return it }
-        albumArtBytes(context, artworkUri)?.let { scaledArtwork(it) }
-            ?.let { return it }
-        thumbnailArtwork(context, mediaUri)?.let { return it }
-        return null
+        resolved?.let { cacheArtwork(context, cacheKey, it) }
+        return resolved
     }
 
     private fun albumArtBytes(context: Context, artworkUri: String?): ByteArray? {
