@@ -400,8 +400,9 @@ class PulseMusicWidget : AppWidgetProvider() {
                         val controls = controller.transportControls
                         when (control) {
                             CONTROL_PLAY_PAUSE -> {
-                                val isPlaying = controller.playbackState?.state ==
-                                    PlaybackStateCompat.STATE_PLAYING
+                                val currentState = controller.playbackState?.state
+                                val isPlaying = currentState == PlaybackStateCompat.STATE_PLAYING ||
+                                    currentState == PlaybackStateCompat.STATE_BUFFERING
                                 if (isPlaying) controls.pause() else controls.play()
                             }
                             CONTROL_PREVIOUS -> controls.skipToPrevious()
@@ -492,7 +493,8 @@ class PulseMusicWidget : AppWidgetProvider() {
             if (state != null) {
                 editor.putBoolean(
                     "playing",
-                    state.state == PlaybackStateCompat.STATE_PLAYING,
+                    state.state == PlaybackStateCompat.STATE_PLAYING ||
+                        state.state == PlaybackStateCompat.STATE_BUFFERING,
                 )
                 editor.putLong("position", state.position.coerceAtLeast(0L))
             }
