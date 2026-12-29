@@ -116,13 +116,14 @@ class PulseMusicWidget : AppWidgetProvider() {
         ) {
             val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val options = manager.getAppWidgetOptions(widgetId)
-            val isExpanded =
-                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) >= 280 &&
-                    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) >= 140
-            val layout = if (isExpanded) {
-                R.layout.pulse_widget_expanded
-            } else {
-                R.layout.pulse_widget_compact
+            val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+            val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            val isSlim = minHeight in 1 until 100
+            val isExpanded = minWidth >= 280 && minHeight >= 140
+            val layout = when {
+                isSlim -> R.layout.pulse_widget_slim
+                isExpanded -> R.layout.pulse_widget_expanded
+                else -> R.layout.pulse_widget_compact
             }
             val views = RemoteViews(context.packageName, layout)
             val storedAccent = preferences.getInt("accent", DEFAULT_ACCENT)
