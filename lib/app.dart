@@ -556,7 +556,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
     if (_restoringPlayback) return;
     try {
       await widget.handler.persistPlaybackSession();
-      final position = widget.handler.player.position;
       _playbackSaveUnavailable = false;
     } catch (error) {
       if (!_playbackSaveUnavailable) {
