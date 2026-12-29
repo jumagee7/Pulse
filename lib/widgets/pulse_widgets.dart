@@ -550,9 +550,9 @@ class PulseTrackTile extends StatelessWidget {
                   PulseArtwork(
                     size: 52,
                     seed: track.id.hashCode,
-                    artworkUri: track.artworkUri,
+                    artworkUri: track.displayArtworkUri,
                     mediaUri: track.path,
-          preferExactArtwork: true,
+                    preferExactArtwork: false,
                   ),
                   if (isPlaying)
                     Positioned(
