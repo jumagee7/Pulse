@@ -234,7 +234,10 @@ class PulseAudioHandler extends BaseAudioHandler
     _pendingInitialPosition = initialPosition;
     _pendingShuffleEnabled = shuffleEnabled;
     _pendingLoopMode = loopMode;
-    await publishTrackMetadata(_tracks[initialIndex]);
+    // Metadata/artwork is ancillary: never hold app startup or widget service
+    // restoration open while resolving an image from MediaStore/network.
+    mediaItem.add(_tracks[initialIndex].toMediaItem());
+    unawaited(publishTrackMetadata(_tracks[initialIndex]));
   }
 
   Future<void> playNext(Track track) async {
