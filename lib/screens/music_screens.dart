@@ -473,7 +473,7 @@ class PulseSongCard extends StatelessWidget {
                     artworkUri: track.displayArtworkUri,
                     mediaUri: track.path,
                     borderRadius: 12,
-                    preferExactArtwork: true,
+                    preferExactArtwork: false,
                   ),
                   if (isPlaying)
                     Positioned(
@@ -1559,7 +1559,7 @@ class _LargeArtwork extends StatelessWidget {
           artworkUri: artworkUri,
           mediaUri: mediaUri,
           borderRadius: 29,
-          preferExactArtwork: true,
+          preferExactArtwork: false,
         ),
       ),
     );
