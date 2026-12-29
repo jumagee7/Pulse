@@ -1521,11 +1521,17 @@ class _PulseAppShellState extends State<_PulseAppShell>
           builder: (context, controller) => StreamBuilder<MediaItem?>(
             stream: widget.handler.mediaItem,
             builder: (context, mediaSnapshot) {
-              final streamedId = mediaSnapshot.data?.id;
-              final fallbackId = initialIndex >= 0 && initialIndex < queue.length
-                  ? queue[initialIndex].id
+              final streamedIndex = queue.indexWhere(
+                (track) => track.id == mediaSnapshot.data?.id,
+              );
+              final activeIndex = streamedIndex >= 0
+                  ? streamedIndex
+                  : initialIndex >= 0 && initialIndex < queue.length
+                  ? initialIndex
+                  : -1;
+              final currentId = activeIndex >= 0
+                  ? queue[activeIndex].id
                   : null;
-              final currentId = streamedId ?? fallbackId;
 
               // This runs after the new active row has been laid out. It also
               // runs again when the current MediaItem changes while the sheet
