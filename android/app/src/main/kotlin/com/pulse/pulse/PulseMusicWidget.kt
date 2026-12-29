@@ -254,9 +254,21 @@ class PulseMusicWidget : AppWidgetProvider() {
 
             setOpenIntent(context, views, R.id.widget_root, widgetId)
             setOpenIntent(context, views, R.id.widget_artwork, widgetId)
-            setControlIntent(context, views, R.id.widget_previous, widgetId, CONTROL_PREVIOUS)
-            setControlIntent(context, views, R.id.widget_play, widgetId, CONTROL_PLAY_PAUSE)
-            setControlIntent(context, views, R.id.widget_next, widgetId, CONTROL_NEXT)
+            // Use Android's native media-button receiver for the three
+            // transport controls. This is the most reliable path when the
+            // playback service is already alive or must be started from cold.
+            setMediaButtonIntent(
+                context, views, R.id.widget_previous, widgetId,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            )
+            setMediaButtonIntent(
+                context, views, R.id.widget_play, widgetId,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            )
+            setMediaButtonIntent(
+                context, views, R.id.widget_next, widgetId,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+            )
             if (isExpanded) {
                 setControlIntent(context, views, R.id.widget_shuffle, widgetId, CONTROL_SHUFFLE)
                 setControlIntent(context, views, R.id.widget_repeat, widgetId, CONTROL_REPEAT)
