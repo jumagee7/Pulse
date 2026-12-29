@@ -12,10 +12,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import android.os.Bundle
 import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaControllerCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
@@ -60,6 +63,9 @@ class PulseMusicWidget : AppWidgetProvider() {
         private const val ACTION_OPEN = "com.pulse.pulse.WIDGET_OPEN"
         private const val CONTROL_SHUFFLE = "shuffle"
         private const val CONTROL_REPEAT = "repeat"
+        private const val CONTROL_PLAY_PAUSE = "play_pause"
+        private const val CONTROL_PREVIOUS = "previous"
+        private const val CONTROL_NEXT = "next"
         private var cachedArtwork: Bitmap? = null
         private var cachedArtworkModified = 0L
         private var cachedArtworkLength = 0L
@@ -247,27 +253,9 @@ class PulseMusicWidget : AppWidgetProvider() {
 
             setOpenIntent(context, views, R.id.widget_root, widgetId)
             setOpenIntent(context, views, R.id.widget_artwork, widgetId)
-            setMediaButtonIntent(
-                context,
-                views,
-                R.id.widget_previous,
-                widgetId,
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-            )
-            setMediaButtonIntent(
-                context,
-                views,
-                R.id.widget_play,
-                widgetId,
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-            )
-            setMediaButtonIntent(
-                context,
-                views,
-                R.id.widget_next,
-                widgetId,
-                KeyEvent.KEYCODE_MEDIA_NEXT,
-            )
+            setControlIntent(context, views, R.id.widget_previous, widgetId, CONTROL_PREVIOUS)
+            setControlIntent(context, views, R.id.widget_play, widgetId, CONTROL_PLAY_PAUSE)
+            setControlIntent(context, views, R.id.widget_next, widgetId, CONTROL_NEXT)
             if (isExpanded) {
                 setControlIntent(context, views, R.id.widget_shuffle, widgetId, CONTROL_SHUFFLE)
                 setControlIntent(context, views, R.id.widget_repeat, widgetId, CONTROL_REPEAT)
@@ -390,10 +378,34 @@ class PulseMusicWidget : AppWidgetProvider() {
             lateinit var browser: MediaBrowserCompat
             val callback = object : MediaBrowserCompat.ConnectionCallback() {
                 override fun onConnected() {
+                    val controller = try {
+                        MediaControllerCompat(context, browser.sessionToken)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Could not create the Pulse media controller.", error)
+                        browser.disconnect()
+                        pendingResult.finish()
+                        return
+                    }
+                    val sessionCallback = object : MediaControllerCompat.Callback() {
+                        override fun onMetadataChanged(metadata: MediaMetadataCompat?) {
+                            updateWidgetFromController(context, controller)
+                        }
+
+                        override fun onPlaybackStateChanged(state: PlaybackStateCompat?) {
+                            updateWidgetFromController(context, controller)
+                        }
+                    }
                     try {
-                        val controller = MediaControllerCompat(context, browser.sessionToken)
+                        controller.registerCallback(sessionCallback)
                         val controls = controller.transportControls
                         when (control) {
+                            CONTROL_PLAY_PAUSE -> {
+                                val isPlaying = controller.playbackState?.state ==
+                                    PlaybackStateCompat.STATE_PLAYING
+                                if (isPlaying) controls.pause() else controls.play()
+                            }
+                            CONTROL_PREVIOUS -> controls.skipToPrevious()
+                            CONTROL_NEXT -> controls.skipToNext()
                             CONTROL_SHUFFLE -> {
                                 val mode = if (
                                     controller.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_NONE
@@ -415,10 +427,22 @@ class PulseMusicWidget : AppWidgetProvider() {
                                 controls.setRepeatMode(mode)
                             }
                         }
+                        updateWidgetFromController(context, controller)
+                        // Keep a short-lived media-session subscription so the
+                        // widget follows the restored metadata and playback state
+                        // even when the Flutter activity is not running.
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            try {
+                                controller.unregisterCallback(sessionCallback)
+                                browser.disconnect()
+                            } catch (error: Exception) {
+                                Log.w(TAG, "Could not close widget media connection.", error)
+                            }
+                        }, 15000L)
                     } catch (error: Exception) {
                         Log.e(TAG, "Could not send media control: $control", error)
-                    } finally {
                         browser.disconnect()
+                    } finally {
                         pendingResult.finish()
                     }
                 }
@@ -445,6 +469,38 @@ class PulseMusicWidget : AppWidgetProvider() {
                 Log.e(TAG, "Could not connect to the Pulse media session.", error)
                 browser.disconnect()
                 pendingResult.finish()
+            }
+        }
+
+        private fun updateWidgetFromController(
+            context: Context,
+            controller: MediaControllerCompat,
+        ) {
+            val metadata = controller.metadata
+            val state = controller.playbackState
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val editor = preferences.edit()
+            metadata?.getString(MediaMetadataCompat.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { editor.putString("title", it) }
+            metadata?.getString(MediaMetadataCompat.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { editor.putString("artist", it) }
+            metadata?.getLong(MediaMetadataCompat.METADATA_KEY_DURATION)
+                ?.takeIf { it > 0L }
+                ?.let { editor.putLong("duration", it) }
+            if (state != null) {
+                editor.putBoolean(
+                    "playing",
+                    state.state == PlaybackStateCompat.STATE_PLAYING,
+                )
+                editor.putLong("position", state.position.coerceAtLeast(0L))
+            }
+            editor.apply()
+            val manager = AppWidgetManager.getInstance(context)
+            val component = ComponentName(context, PulseMusicWidget::class.java)
+            manager.getAppWidgetIds(component).forEach {
+                updateWidget(context, manager, it)
             }
         }
 
