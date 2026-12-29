@@ -540,7 +540,6 @@ class PulseAudioHandler extends BaseAudioHandler
       return;
     }
     await _player.setLoopMode(mode);
-    */
     _broadcastState(_player.playbackEvent);
     await _persistPlaybackSession();
   }
