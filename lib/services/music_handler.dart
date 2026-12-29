@@ -665,6 +665,8 @@ class PulseAudioHandler extends BaseAudioHandler
     }
   }
 
+  Future<void> persistPlaybackSession() => _persistPlaybackSession();
+
   Future<void> _persistPlaybackSession() async {
     if (PulseCastService.instance.isConnected) return;
     final currentIndex = _player.currentIndex;
