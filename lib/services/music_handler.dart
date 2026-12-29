@@ -283,6 +283,7 @@ class PulseAudioHandler extends BaseAudioHandler
     _tracks = List.unmodifiable(updatedTracks);
     queue.add(_tracks.map((item) => item.toMediaItem()).toList());
     await publishTrackMetadata(_tracks[updatedCurrentIndex]);
+    await _persistPlaybackSession();
   }
 
   /// Appends new tracks to the end of the current queue without interrupting
@@ -301,6 +302,7 @@ class PulseAudioHandler extends BaseAudioHandler
     _tracks = List.unmodifiable([..._tracks, ...additions]);
     queue.add(_tracks.map((track) => track.toMediaItem()).toList());
     await _player.addAudioSources(additions.map(_audioSourceFor).toList());
+    await _persistPlaybackSession();
   }
 
   /// Registers (or clears) a supplier that keeps an endless queue growing.
@@ -358,6 +360,7 @@ class PulseAudioHandler extends BaseAudioHandler
     );
     await publishTrackMetadata(_tracks[index]);
     if (wasPlaying) await _player.play();
+    await _persistPlaybackSession();
   }
 
   Future<void> toggle() async {
