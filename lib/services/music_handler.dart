@@ -510,6 +510,11 @@ class PulseAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    if (!_sourcesLoaded) {
+      _pendingShuffleEnabled = shuffleMode == AudioServiceShuffleMode.all;
+      await _persistPlaybackSession();
+      return;
+    }
     if (shuffleMode == AudioServiceShuffleMode.all &&
         !_player.shuffleModeEnabled) {
       await _player.shuffle();
@@ -523,12 +528,19 @@ class PulseAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
-    await _player.setLoopMode(switch (repeatMode) {
+    final mode = switch (repeatMode) {
       AudioServiceRepeatMode.one => LoopMode.one,
       AudioServiceRepeatMode.all ||
       AudioServiceRepeatMode.group => LoopMode.all,
       _ => LoopMode.off,
-    });
+    };
+    if (!_sourcesLoaded) {
+      _pendingLoopMode = mode;
+      await _persistPlaybackSession();
+      return;
+    }
+    await _player.setLoopMode(mode);
+    */
     _broadcastState(_player.playbackEvent);
     await _persistPlaybackSession();
   }
@@ -694,7 +706,7 @@ class PulseAudioHandler extends BaseAudioHandler
     if (_tracks.isEmpty) return;
     await _player.setAudioSources(
       _tracks.map(_audioSourceFor).toList(),
-      initialIndex: _pendingInitialIndex.clamp(0, _tracks.length - 1),
+      initialIndex: _pendingInitialIndex.clamp(0, _tracks.length - 1).toInt(),
       initialPosition: _pendingInitialPosition,
       useLazyPreparation: true,
     );
