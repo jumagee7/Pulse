@@ -1517,7 +1517,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!controller.hasClients) return;
               final target = (currentIndex * 72.0)
-                  .clamp(0.0, controller.position.maxScrollExtent);
+                  .clamp(0.0, controller.position.maxScrollExtent)
+                  .toDouble();
               controller.jumpTo(target);
             });
             return StreamBuilder<MediaItem?>(
