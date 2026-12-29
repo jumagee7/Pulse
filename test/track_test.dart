@@ -17,6 +17,20 @@ void main() {
     expect(track.toMediaItem().artUri?.toString(), track.artworkUri);
   });
 
+  test('online tracks use a YouTube thumbnail when no artwork is tagged', () {
+    const track = Track(
+      id: 'youtube-1',
+      title: 'Online song',
+      artist: 'Online artist',
+      path: 'youtube://youtube-1',
+      videoId: 'youtube-1',
+    );
+
+    const thumbnail = 'https://i.ytimg.com/vi/youtube-1/hqdefault.jpg';
+    expect(track.displayArtworkUri, thumbnail);
+    expect(track.toMediaItem().artUri?.toString(), thumbnail);
+  });
+
   test('playlist preserves ordered track ids', () {
     const playlist = PulsePlaylist(
       id: 'playlist-1',
