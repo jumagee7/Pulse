@@ -1,0 +1,21 @@
+name: Pulse Actions Startup Probe
+
+on:
+  push:
+    branches:
+      - diagnostics/pulse-actions-startup-probe
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  runner-probe:
+    name: Verify GitHub-hosted runner startup
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Confirm runner allocation
+        run: |
+          echo "Pulse startup probe started successfully"
+          echo "Runner: $RUNNER_NAME"
+          echo "OS: $RUNNER_OS"
