@@ -115,6 +115,10 @@ class PulseAudioHandler extends BaseAudioHandler
             ? Duration(milliseconds: track.durationMs)
             : null);
     final fallback = track.toMediaItem().copyWith(duration: resolvedDuration);
+
+    // Publish the identity/title immediately. Artwork extraction can involve
+    // file I/O or MediaStore and must never delay the Now Playing transition.
+    mediaItem.add(fallback);
     try {
       Uint8List? artwork;
 
