@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import android.os.Bundle
@@ -503,6 +504,29 @@ class PulseMusicWidget : AppWidgetProvider() {
             metadata?.getLong(MediaMetadataCompat.METADATA_KEY_DURATION)
                 ?.takeIf { it > 0L }
                 ?.let { editor.putLong("duration", it) }
+            val artworkUri = metadata?.getString(MediaMetadataCompat.METADATA_KEY_ART_URI)
+                ?: metadata?.getString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI)
+            if (!artworkUri.isNullOrBlank() &&
+                artworkUri != preferences.getString("artworkUri", null)
+            ) {
+                try {
+                    val bitmap = context.contentResolver
+                        .openInputStream(Uri.parse(artworkUri))
+                        ?.use { BitmapFactory.decodeStream(it) }
+                    if (bitmap != null) {
+                        FileOutputStream(context.getFileStreamPath(ARTWORK_FILE)).use {
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                        }
+                        bitmap.recycle()
+                        cachedArtwork = null
+                        cachedArtworkModified = 0L
+                        cachedArtworkLength = 0L
+                        editor.putString("artworkUri", artworkUri)
+                    }
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not refresh widget artwork from media session.", error)
+                }
+            }
             if (state != null) {
                 editor.putBoolean(
                     "playing",
