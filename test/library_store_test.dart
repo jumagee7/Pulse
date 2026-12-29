@@ -23,6 +23,9 @@ void main() {
           artist: 'Pulse Artist',
           path: '/music/two.mp3',
           durationMs: 210000,
+          artworkUri: 'https://example.com/two.jpg',
+          videoId: 'youtube-two',
+          downloadPath: '/downloads/two.m4a',
         ),
       ];
 
