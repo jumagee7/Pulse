@@ -621,8 +621,23 @@ class PulseAudioHandler extends BaseAudioHandler
                 snapshot.position.inMilliseconds >= durationMs
             ? Duration(milliseconds: durationMs - 1)
             : snapshot.position;
+        final restoredTracks = snapshot.tracks.map((track) {
+          final downloadPath = track.downloadPath;
+          if (downloadPath == null || File(downloadPath).existsSync()) {
+            return track;
+          }
+          return Track(
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            path: track.path,
+            durationMs: track.durationMs,
+            artworkUri: track.artworkUri,
+            videoId: track.videoId,
+          );
+        }).toList(growable: false);
         await restoreTracks(
-          snapshot.tracks,
+          restoredTracks,
           currentIndex,
           initialPosition: position,
           shuffleEnabled: snapshot.shuffleEnabled,
@@ -634,7 +649,7 @@ class PulseAudioHandler extends BaseAudioHandler
         );
         if (autoplay) await _player.play();
         _logDiagnostic(
-          'restored saved playback session: ${snapshot.tracks[currentIndex].id} at ${position.inSeconds}s',
+          'restored saved playback session: ${restoredTracks[currentIndex].id} at ${position.inSeconds}s',
         );
         return true;
       } catch (error) {
