@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../models/track.dart';
 import 'download_store.dart';
+import 'library_store.dart';
 import 'media_catalog.dart';
 import 'cast_service.dart';
 import 'youtube_service.dart';
@@ -23,6 +24,7 @@ class PulseAudioHandler extends BaseAudioHandler
   PulseAudioHandler._(this._player, this.equalizerSupported) {
     _youtube = YoutubeService();
     downloads = DownloadStore(youtube: _youtube);
+    _sessionStore = LibraryStore();
     unawaited(downloads.load());
     _player.playbackEventStream.listen(
       _broadcastState,
@@ -39,6 +41,8 @@ class PulseAudioHandler extends BaseAudioHandler
       if (index != null && index < _tracks.length) {
         unawaited(publishTrackMetadata(_tracks[index]));
         _maybeExtendQueue(index);
+        _lastPersistedPositionBucket = -1;
+        unawaited(_persistPlaybackSession());
       }
     });
     _player.durationStream.listen((duration) {
@@ -50,9 +54,14 @@ class PulseAudioHandler extends BaseAudioHandler
     // just_audio's position stream provides periodic position updates while
     // playing. Use its player-managed lifecycle rather than a detached Timer,
     // which can outlive a widget test or handler owner.
-    _player.positionStream.listen((_) {
+    _player.positionStream.listen((position) {
       if (_player.playing && !PulseCastService.instance.isConnected) {
         _broadcastState(_player.playbackEvent);
+      }
+      final bucket = position.inSeconds ~/ 5;
+      if (bucket != _lastPersistedPositionBucket) {
+        _lastPersistedPositionBucket = bucket;
+        unawaited(_persistPlaybackSession());
       }
     });
   }
@@ -64,6 +73,11 @@ class PulseAudioHandler extends BaseAudioHandler
   /// Downloaded YouTube tracks, keyed by video id. Playback prefers the local
   /// file whenever a track has been downloaded.
   late final DownloadStore downloads;
+  late final LibraryStore _sessionStore;
+  Future<void> _sessionWriteQueue = Future<void>.value();
+  Future<bool>? _sessionRestoreFuture;
+  bool _sessionRestoreAttempted = false;
+  int _lastPersistedPositionBucket = -1;
   List<Track> _tracks = const [];
   List<Track>? _libraryTracks;
 
@@ -172,6 +186,7 @@ class PulseAudioHandler extends BaseAudioHandler
     }
 
     _tracks = List.unmodifiable(tracks);
+    _sessionRestoreAttempted = true;
     queue.add(_tracks.map((track) => track.toMediaItem()).toList());
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.castQueue(
@@ -185,6 +200,7 @@ class PulseAudioHandler extends BaseAudioHandler
       initialIndex: initialIndex,
     );
     await publishTrackMetadata(_tracks[initialIndex]);
+    await _persistPlaybackSession();
     await _player.play();
   }
 
@@ -200,6 +216,7 @@ class PulseAudioHandler extends BaseAudioHandler
     }
 
     _tracks = List.unmodifiable(tracks);
+    _sessionRestoreAttempted = true;
     queue.add(_tracks.map((track) => track.toMediaItem()).toList());
     await _player.setAudioSources(
       _tracks.map(_audioSourceFor).toList(),
@@ -213,6 +230,7 @@ class PulseAudioHandler extends BaseAudioHandler
     await _player.setLoopMode(loopMode);
     _broadcastState(_player.playbackEvent);
     await publishTrackMetadata(_tracks[initialIndex]);
+    await _persistPlaybackSession();
   }
 
   Future<void> playNext(Track track) async {
@@ -343,6 +361,10 @@ class PulseAudioHandler extends BaseAudioHandler
   }
 
   Future<void> toggle() async {
+    if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
+      final restored = await _restoreSavedSession(autoplay: true);
+      if (restored) return;
+    }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.togglePlayback(this);
       return;
@@ -380,11 +402,16 @@ class PulseAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> play() async {
+    if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
+      final restored = await _restoreSavedSession(autoplay: true);
+      if (restored) return;
+    }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.playOnCast(this);
       return;
     }
     await _player.play();
+    unawaited(_persistPlaybackSession());
   }
 
   @override
@@ -394,34 +421,48 @@ class PulseAudioHandler extends BaseAudioHandler
       return;
     }
     await _player.pause();
+    await _persistPlaybackSession();
   }
 
   @override
   Future<void> stop() async {
+    await _persistPlaybackSession();
     await _player.stop();
     await super.stop();
   }
 
   @override
   Future<void> seek(Duration position) async {
+    if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
+      await _restoreSavedSession();
+    }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.seekOnCast(position);
       return;
     }
     await _player.seek(position);
+    await _persistPlaybackSession();
   }
 
   @override
   Future<void> skipToNext() async {
+    if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
+      await _restoreSavedSession();
+    }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.skipNext(this);
     } else if (_player.hasNext) {
       await _player.seekToNext();
+      await _player.play();
     }
+    await _persistPlaybackSession();
   }
 
   @override
   Future<void> skipToPrevious() async {
+    if (_tracks.isEmpty && !PulseCastService.instance.isConnected) {
+      await _restoreSavedSession();
+    }
     if (PulseCastService.instance.isConnected) {
       await PulseCastService.instance.skipPrevious(this);
       return;
@@ -431,6 +472,7 @@ class PulseAudioHandler extends BaseAudioHandler
     } else if (_player.hasPrevious) {
       await _player.seekToPrevious();
     }
+    if (_tracks.isNotEmpty) await _persistPlaybackSession();
   }
 
   @override
@@ -444,6 +486,7 @@ class PulseAudioHandler extends BaseAudioHandler
       return;
     }
     await _player.seek(Duration.zero, index: index);
+    await _persistPlaybackSession();
     await _player.play();
   }
 
@@ -457,6 +500,7 @@ class PulseAudioHandler extends BaseAudioHandler
       shuffleMode == AudioServiceShuffleMode.all,
     );
     _broadcastState(_player.playbackEvent);
+    await _persistPlaybackSession();
   }
 
   @override
@@ -468,6 +512,7 @@ class PulseAudioHandler extends BaseAudioHandler
       _ => LoopMode.off,
     });
     _broadcastState(_player.playbackEvent);
+    await _persistPlaybackSession();
   }
 
   @override
@@ -547,6 +592,111 @@ class PulseAudioHandler extends BaseAudioHandler
       return tracks;
     } catch (_) {
       return const [];
+    }
+  }
+
+  Future<bool> _restoreSavedSession({bool autoplay = false}) async {
+    if (_tracks.isNotEmpty) {
+      if (autoplay && !_player.playing) await _player.play();
+      return true;
+    }
+    final pending = _sessionRestoreFuture;
+    if (pending != null) {
+      final restored = await pending;
+      if (restored && autoplay && !_player.playing) await _player.play();
+      return restored;
+    }
+    if (_sessionRestoreAttempted) return false;
+    _sessionRestoreAttempted = true;
+    final restore = () async {
+      try {
+        final snapshot = await _sessionStore.loadPlaybackSnapshot();
+        if (snapshot == null || snapshot.tracks.isEmpty) return false;
+        final currentIndex = snapshot.currentIndex;
+        final durationMs = snapshot.tracks[currentIndex].durationMs;
+        final position = durationMs > 0 &&
+                snapshot.position.inMilliseconds >= durationMs
+            ? Duration(milliseconds: durationMs - 1)
+            : snapshot.position;
+        await restoreTracks(
+          snapshot.tracks,
+          currentIndex,
+          initialPosition: position,
+          shuffleEnabled: snapshot.shuffleEnabled,
+          loopMode: switch (snapshot.repeatMode) {
+            'one' => LoopMode.one,
+            'all' => LoopMode.all,
+            _ => LoopMode.off,
+          },
+        );
+        if (autoplay) await _player.play();
+        _logDiagnostic(
+          'restored saved playback session: ${snapshot.tracks[currentIndex].id} at ${position.inSeconds}s',
+        );
+        return true;
+      } catch (error) {
+        _logDiagnostic('saved playback session restore failed: $error');
+        return false;
+      }
+    }();
+    _sessionRestoreFuture = restore;
+    try {
+      return await restore;
+    } finally {
+      _sessionRestoreFuture = null;
+    }
+  }
+
+  Future<void> _persistPlaybackSession() async {
+    if (PulseCastService.instance.isConnected) return;
+    final currentIndex = _player.currentIndex;
+    if (_tracks.isEmpty ||
+        currentIndex == null ||
+        currentIndex < 0 ||
+        currentIndex >= _tracks.length) {
+      return;
+    }
+    final tracks = List<Track>.from(_tracks);
+    final duration = _player.duration;
+    final currentTrack = tracks[currentIndex];
+    if (duration != null && duration.inMilliseconds > currentTrack.durationMs) {
+      tracks[currentIndex] = Track(
+        id: currentTrack.id,
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        path: currentTrack.path,
+        durationMs: duration.inMilliseconds,
+        artworkUri: currentTrack.artworkUri,
+        videoId: currentTrack.videoId,
+        downloadPath: currentTrack.downloadPath,
+      );
+    }
+    const queueLimit = 100;
+    final first = tracks.length > queueLimit
+        ? (currentIndex - queueLimit ~/ 2)
+            .clamp(0, tracks.length - queueLimit)
+            .toInt()
+        : 0;
+    final last = (first + queueLimit).clamp(0, tracks.length).toInt();
+    final repeat = switch (_player.loopMode) {
+      LoopMode.one => 'one',
+      LoopMode.all => 'all',
+      LoopMode.off => 'off',
+    };
+    final write = _sessionWriteQueue.catchError((_) {}).then((_) async {
+      await _sessionStore.savePlaybackSnapshot(
+        tracks: tracks.sublist(first, last),
+        currentIndex: currentIndex - first,
+        position: _player.position,
+        shuffleEnabled: _player.shuffleModeEnabled,
+        repeatMode: repeat,
+      );
+    });
+    _sessionWriteQueue = write;
+    try {
+      await write;
+    } catch (error) {
+      _logDiagnostic('playback checkpoint save failed: $error');
     }
   }
 
