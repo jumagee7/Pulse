@@ -1521,83 +1521,92 @@ class _PulseAppShellState extends State<_PulseAppShell>
           builder: (context, controller) => StreamBuilder<MediaItem?>(
             stream: widget.handler.mediaItem,
             builder: (context, mediaSnapshot) {
-              final streamedIndex = queue.indexWhere(
+              final mediaItemIndex = queue.indexWhere(
                 (track) => track.id == mediaSnapshot.data?.id,
               );
-              final activeIndex = streamedIndex >= 0
-                  ? streamedIndex
-                  : initialIndex >= 0 && initialIndex < queue.length
-                  ? initialIndex
-                  : -1;
-              final currentId = activeIndex >= 0
-                  ? queue[activeIndex].id
-                  : null;
-
-              // This runs after the new active row has been laid out. It also
-              // runs again when the current MediaItem changes while the sheet
-              // remains open.
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                final targetContext = activeTrackKey.currentContext;
-                if (targetContext == null) return;
-                Scrollable.ensureVisible(
-                  targetContext,
-                  alignment: 0.25,
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.easeOutCubic,
-                );
-              });
-
               return StreamBuilder<PlaybackState>(
                 stream: widget.handler.playbackState,
-                builder: (context, playbackSnapshot) => ListView(
-                  controller: controller,
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                  children: [
-                    const Text(
-                      'Up next',
-                      style: TextStyle(
-                        color: pulseText,
-                        fontSize: 21,
-                        fontWeight: FontWeight.w800,
+                builder: (context, playbackSnapshot) {
+                  // audio_service publishes queueIndex as the authoritative
+                  // position in the active queue. MediaItem metadata can lag
+                  // behind during track transitions, so prefer queueIndex and
+                  // only fall back to matching the current MediaItem ID.
+                  final playbackQueueIndex = playbackSnapshot.data?.queueIndex;
+                  final activeIndex = playbackQueueIndex != null &&
+                          playbackQueueIndex >= 0 &&
+                          playbackQueueIndex < queue.length
+                      ? playbackQueueIndex
+                      : mediaItemIndex >= 0
+                      ? mediaItemIndex
+                      : initialIndex >= 0 && initialIndex < queue.length
+                      ? initialIndex
+                      : -1;
+                  final currentId = activeIndex >= 0
+                      ? queue[activeIndex].id
+                      : null;
+
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!context.mounted) return;
+                    final targetContext = activeTrackKey.currentContext;
+                    if (targetContext == null) return;
+                    Scrollable.ensureVisible(
+                      targetContext,
+                      alignment: 0.25,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOutCubic,
+                    );
+                  });
+
+                  return ListView(
+                    controller: controller,
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                    children: [
+                      const Text(
+                        'Up next',
+                        style: TextStyle(
+                          color: pulseText,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    for (var index = 0; index < queue.length; index++)
-                      Builder(
-                        builder: (context) {
-                          final isCurrent = queue[index].id == currentId;
-                          final isActivelyPlaying =
-                              isCurrent && (playbackSnapshot.data?.playing ?? false);
-                          return ListTile(
-                            key: isCurrent ? activeTrackKey : ValueKey(queue[index].id),
-                            contentPadding: EdgeInsets.zero,
-                            leading: isActivelyPlaying
-                                ? PulsePlayingIndicator(size: 20, color: pulseRed)
-                                : Icon(
-                                    isCurrent
-                                        ? Icons.graphic_eq
-                                        : Icons.music_note,
-                                    color: isCurrent ? pulseRed : pulseMuted,
-                                  ),
-                            title: Text(
-                              queue[index].title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: pulseText),
-                            ),
-                            subtitle: Text(
-                              queue[index].artist,
-                              style: const TextStyle(color: pulseMuted),
-                            ),
-                            onTap: () {
-                              Navigator.pop(context);
-                              widget.handler.skipToQueueItem(index);
-                            },
-                          );
-                        },
-                      ),
-                  ],
-                ),
+                      const SizedBox(height: 12),
+                      for (var index = 0; index < queue.length; index++)
+                        Builder(
+                          builder: (context) {
+                            final isCurrent = queue[index].id == currentId;
+                            final isActivelyPlaying =
+                                isCurrent && (playbackSnapshot.data?.playing ?? false);
+                            return ListTile(
+                              key: isCurrent ? activeTrackKey : ValueKey(queue[index].id),
+                              contentPadding: EdgeInsets.zero,
+                              leading: isActivelyPlaying
+                                  ? PulsePlayingIndicator(size: 20, color: pulseRed)
+                                  : Icon(
+                                      isCurrent
+                                          ? Icons.graphic_eq
+                                          : Icons.music_note,
+                                      color: isCurrent ? pulseRed : pulseMuted,
+                                    ),
+                              title: Text(
+                                queue[index].title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: pulseText),
+                              ),
+                              subtitle: Text(
+                                queue[index].artist,
+                                style: const TextStyle(color: pulseMuted),
+                              ),
+                              onTap: () {
+                                Navigator.pop(context);
+                                widget.handler.skipToQueueItem(index);
+                              },
+                            );
+                          },
+                        ),
+                    ],
+                  );
+                },
               );
             },
           ),
