@@ -410,6 +410,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Title (A-Z)'));
     await tester.pumpAndSettle();
+    // The enlarged Continue Watching card can push the video rows below
+    // the initial viewport, so bring the first sorted result into view before
+    // comparing row positions.
+    await tester.scrollUntilVisible(
+      find.text('Another Session').first,
+      240,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('Another Session').first).dy,
       lessThan(tester.getTopLeft(find.text('Crimson Sessions').last).dy),
