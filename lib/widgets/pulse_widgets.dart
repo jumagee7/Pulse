@@ -592,8 +592,8 @@ class PulseTrackTile extends StatelessWidget {
                       track.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: pulseText,
+                      style: TextStyle(
+                        color: isPlaying ? pulseRed : pulseText,
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
