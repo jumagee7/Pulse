@@ -5,7 +5,7 @@ import '../models/track.dart';
 
 class MediaCatalog {
   static const _channel = MethodChannel('com.pulse/media');
-  static const _artworkCacheLimit = 120;
+  static const _artworkCacheLimit = 512;
   static final _artworkCache = <String, Future<Uint8List?>>{};
 
   Future<int> get androidSdkInt async {
@@ -96,11 +96,20 @@ class MediaCatalog {
       _artworkCache[cacheKey] = cached;
       return cached;
     }
-    final artwork = _channel.invokeMethod<Uint8List>('loadArtwork', {
-      'uri': uri,
-      'mediaUri': mediaUri,
-      'preferExactArtwork': preferExactArtwork,
-    });
+    late final Future<Uint8List?> artwork;
+    artwork = _channel
+        .invokeMethod<Uint8List>('loadArtwork', {
+          'uri': uri,
+          'mediaUri': mediaUri,
+          'preferExactArtwork': preferExactArtwork,
+        })
+        .catchError((Object error) {
+          // A transient platform-channel failure must not poison the cache.
+          if (identical(_artworkCache[cacheKey], artwork)) {
+            _artworkCache.remove(cacheKey);
+          }
+          return null;
+        });
     _artworkCache[cacheKey] = artwork;
     if (_artworkCache.length > _artworkCacheLimit) {
       _artworkCache.remove(_artworkCache.keys.first);
