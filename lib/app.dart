@@ -1568,45 +1568,22 @@ class _PulseAppShellState extends State<_PulseAppShell>
                               !controller.position.hasContentDimensions) {
                             return;
                           }
-                          final position = controller.position;
-                          final progress = queue.length <= 1
-                              ? 0.0
-                              : activeIndex.clamp(0, queue.length - 1) /
-                                  (queue.length - 1);
-                          final estimatedOffset =
-                              position.maxScrollExtent * progress;
+                          // The queue sheet is laid out before this callback.
+                          // Keep the active row in the cache so its context is
+                          // available, then perform one precise scroll only.
+                          if (!controller.hasClients ||
+                              !controller.position.hasContentDimensions) {
+                            return;
+                          }
+                          final targetContext = activeTrackKey.currentContext;
+                          if (targetContext == null) return;
                           unawaited(
-                            controller
-                                .animateTo(
-                                  estimatedOffset,
-                                  duration: const Duration(milliseconds: 350),
-                                  curve: Curves.easeOutCubic,
-                                )
-                                .then((_) {
-                                  if (!context.mounted || userHasScrolled) {
-                                    return;
-                                  }
-                                  WidgetsBinding.instance.addPostFrameCallback((
-                                    _,
-                                  ) {
-                                    if (!context.mounted || userHasScrolled) {
-                                      return;
-                                    }
-                                    final targetContext =
-                                        activeTrackKey.currentContext;
-                                    if (targetContext == null) return;
-                                    unawaited(
-                                      Scrollable.ensureVisible(
-                                        targetContext,
-                                        alignment: 0.25,
-                                        duration: const Duration(
-                                          milliseconds: 450,
-                                        ),
-                                        curve: Curves.easeInOutCubic,
-                                      ),
-                                    );
-                                  });
-                                }),
+                            Scrollable.ensureVisible(
+                              targetContext,
+                              alignment: 0.25,
+                              duration: const Duration(milliseconds: 500),
+                              curve: Curves.easeInOutCubic,
+                            ),
                           );
                         });
                       },
@@ -1627,6 +1604,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
                     },
                     child: ListView(
                     controller: controller,
+                    cacheExtent: 100000,
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                     children: [
                       const Text(
@@ -1648,13 +1626,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
                               key: isCurrent ? activeTrackKey : ValueKey(queue[index].id),
                               contentPadding: EdgeInsets.zero,
                               leading: isActivelyPlaying
-                                  ? PulsePlayingIndicator(size: 20, color: pulseRed)
-                                  : Icon(
-                                      isCurrent
-                                          ? Icons.graphic_eq
-                                          : Icons.music_note,
-                                      color: isCurrent ? pulseRed : pulseMuted,
-                                    ),
+                                  ? PulsePlayingIndicator(size: 20, color: pulseRed, animate: isActivelyPlaying)
+                                  : Icon(Icons.music_note, color: pulseMuted),
                               title: Text(
                                 queue[index].title,
                                 maxLines: 1,

@@ -117,6 +117,18 @@ ThemeData pulseTheme() => ThemeData(
     error: pulseRed,
   ),
   fontFamily: 'Roboto',
+  bottomSheetTheme: BottomSheetThemeData(
+    backgroundColor: pulseSurface,
+    modalBackgroundColor: pulseSurface,
+    shape: RoundedRectangleBorder(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.14), width: 1),
+    ),
+    modalShape: RoundedRectangleBorder(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.14), width: 1),
+    ),
+  ),
   appBarTheme: AppBarTheme(
     backgroundColor: pulseBackground,
     foregroundColor: pulseText,
@@ -612,10 +624,11 @@ class PulseTrackTile extends StatelessWidget {
 }
 
 class PulsePlayingIndicator extends StatefulWidget {
-  const PulsePlayingIndicator({super.key, this.size = 14, this.color});
+  const PulsePlayingIndicator({super.key, this.size = 14, this.color, this.animate = true});
 
   final double size;
   final Color? color;
+  final bool animate;
 
   @override
   State<PulsePlayingIndicator> createState() => _PulsePlayingIndicatorState();
@@ -631,10 +644,21 @@ class _PulsePlayingIndicatorState extends State<PulsePlayingIndicator>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 720),
-    )..repeat();
+    );
+    if (widget.animate) _controller.repeat();
   }
 
   @override
+  void didUpdateWidget(covariant PulsePlayingIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animate && !oldWidget.animate) {
+      _controller.repeat();
+    } else if (!widget.animate && oldWidget.animate) {
+      _controller.stop();
+      _controller.value = 0;
+    }
+  }
+
   void dispose() {
     _controller.dispose();
     super.dispose();
@@ -653,9 +677,9 @@ class _PulsePlayingIndicatorState extends State<PulsePlayingIndicator>
             animation: _controller,
             builder: (context, child) {
               final phase = (_controller.value + index / 3) % 1;
-              final height =
-                  widget.size *
-                  (0.25 + (math.sin(phase * math.pi * 2) + 1) * 0.3);
+              final height = widget.size * (widget.animate
+                  ? 0.25 + (math.sin(phase * math.pi * 2) + 1) * 0.3
+                  : 0.55);
               return Container(
                 width: widget.size / 5,
                 height: height,
