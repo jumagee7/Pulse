@@ -847,7 +847,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               children: [
                 Icon(Icons.graphic_eq_rounded, color: pulseRed, size: 28),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1118,7 +1118,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       );
     }
     if (_recommended.isEmpty) {
-      return const Center(
+      return Center(
         child: Text(
           _listeningHistory.isEmpty
               ? 'Keep listening to unlock more picks for your taste.'
