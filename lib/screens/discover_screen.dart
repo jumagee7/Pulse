@@ -790,6 +790,26 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ),
         const SizedBox(height: 18),
+        PulseSectionTitle(
+          title: 'Explore ${_moods[_moodIndex].label}',
+          trailing: '${_feed.tracks.length} tracks',
+        ),
+        const SizedBox(height: 6),
+        if (_feed.tracks.isEmpty && _feedError != null)
+          _DiscoverEmpty(
+            icon: Icons.cloud_off_rounded,
+            title: 'This mix is unavailable',
+            message: _feedError!,
+          )
+        else
+          for (final track in _feed.tracks.take(6))
+            _songEntry(
+              track,
+              onTap: () => _playFrom(_feed.tracks, track, fromFeed: true),
+              onMore: () => _showTrackOptions(track),
+            ),
+        _feedFooter(),
+        const SizedBox(height: 18),
         _endlessCard(),
         const SizedBox(height: 12),
       ],
