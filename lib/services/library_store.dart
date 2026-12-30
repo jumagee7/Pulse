@@ -6,9 +6,11 @@ import '../models/track.dart';
 
 class LibraryStore {
   static Future<void> _themeWriteQueue = Future<void>.value();
+  static Future<void> _historyWriteQueue = Future<void>.value();
   static const _favoritesKey = 'pulse.favorites.v1';
   static const _playlistsKey = 'pulse.playlists.v1';
   static const _playbackKey = 'pulse.playback.v1';
+  static const _listeningHistoryKey = 'pulse.listeningHistory.v1';
   static const _videoPlaybackKey = 'pulse.videoPlayback.v1';
   static const _librarySortKey = 'pulse.librarySort.v1';
   static const _songDisplayKey = 'pulse.songDisplay.v1';
@@ -41,6 +43,58 @@ class LibraryStore {
       _playlistsKey,
       jsonEncode(playlists.map((playlist) => playlist.toJson()).toList()),
     );
+  }
+
+  /// Stores a bounded history of track play events that actually started
+  /// playing. New plays are moved to the front so Discover can personalize
+  /// recommendations without uploading listening data.
+  Future<void> recordListeningTrack(Track track) async {
+    // Serialize writes so rapid track changes cannot overwrite a newer play
+    // with an older snapshot of the history.
+    final write = _historyWriteQueue.catchError((_) {}).then((_) async {
+      final preferences = await SharedPreferences.getInstance();
+      final encoded = preferences.getString(_listeningHistoryKey);
+      final history = <Track>[];
+      if (encoded != null) {
+        try {
+          final decoded = jsonDecode(encoded);
+          if (decoded is List) {
+            for (final item in decoded) {
+              if (_isTrackData(item)) {
+                history.add(Track.fromJson(item as Map<String, dynamic>));
+              }
+            }
+          }
+        } catch (_) {
+          // A malformed history should not block playback.
+        }
+      }
+      // Keep play events (including repeats) so artist affinity reflects
+      // listening frequency, not just the number of distinct songs.
+      history.insert(0, track);
+      await preferences.setString(
+        _listeningHistoryKey,
+        jsonEncode(history.take(100).map((item) => item.toJson()).toList()),
+      );
+    });
+    _historyWriteQueue = write;
+    await write;
+  }
+
+  Future<List<Track>> loadListeningHistory() async {
+    final preferences = await SharedPreferences.getInstance();
+    final encoded = preferences.getString(_listeningHistoryKey);
+    if (encoded == null) return const [];
+    try {
+      final decoded = jsonDecode(encoded);
+      if (decoded is! List) return const [];
+      return decoded
+          .where(_isTrackData)
+          .map((item) => Track.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<String?> loadLibrarySort() async {

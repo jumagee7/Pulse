@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../models/track.dart';
 import '../services/download_store.dart';
 import '../services/music_handler.dart';
+import '../services/library_store.dart';
+import '../services/youtube_music_recommendations.dart';
 import '../services/youtube_service.dart';
 import '../widgets/pulse_widgets.dart';
 import 'music_screens.dart';
@@ -14,8 +16,8 @@ typedef _Mood = ({String label, String query, IconData icon});
 
 const _moods = <_Mood>[
   (
-    label: 'Trending',
-    query: 'trending music this week',
+    label: 'Fresh Hits',
+    query: 'new music hits this week',
     icon: Icons.local_fire_department_rounded,
   ),
   (label: 'Afrobeats', query: 'afrobeats hits', icon: Icons.waves_rounded),
@@ -80,6 +82,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   final _searchController = TextEditingController();
   final _scrollController = ScrollController();
   late final DiscoverFeed _feed = DiscoverFeed(widget.handler.youtube);
+  final _libraryStore = LibraryStore();
+
+  Timer? _personalizationDebounce;
+  int _personalizationGeneration = 0;
+  List<Track> _listeningHistory = const [];
+  List<Track> _forYou = const [];
+  List<Track> _recommended = const [];
+  bool _forYouLoading = true;
+  bool _recommendedLoading = true;
 
   Timer? _debounce;
   bool _started = false;
@@ -105,6 +116,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void didUpdateWidget(DiscoverScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !_started) unawaited(_start());
+    if (widget.currentTrackId != oldWidget.currentTrackId &&
+        widget.currentTrackId != null) {
+      _personalizationDebounce?.cancel();
+      _personalizationDebounce = Timer(
+        const Duration(seconds: 3),
+        () => unawaited(_loadPersonalized()),
+      );
+    }
     if (_playingFeed &&
         widget.currentTrackId != null &&
         !_feed.tracks.any((track) => track.id == widget.currentTrackId)) {
@@ -117,6 +136,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void dispose() {
     widget.handler.setQueueExtender(null);
     _debounce?.cancel();
+    _personalizationDebounce?.cancel();
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -126,6 +146,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _started = true;
     await _loadMood(0);
     unawaited(_loadTrending());
+    unawaited(_loadPersonalized());
   }
 
   Future<void> _loadMood(int index) async {
@@ -137,6 +158,139 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     await _feed.loadMore(batchSize: 8);
     if (!mounted) return;
     setState(() => _feedError = _feed.tracks.isEmpty ? _feed.error : null);
+  }
+
+  Future<void> _loadPersonalized() async {
+    final generation = ++_personalizationGeneration;
+    if (mounted) {
+      setState(() {
+        _forYouLoading = true;
+        _recommendedLoading = true;
+      });
+    }
+
+    final history = await _libraryStore.loadListeningHistory();
+    if (!mounted || generation != _personalizationGeneration) return;
+    setState(() => _listeningHistory = history);
+    if (history.isEmpty) {
+      setState(() {
+        _forYou = const [];
+        _recommended = const [];
+        _forYouLoading = false;
+        _recommendedLoading = false;
+      });
+      return;
+    }
+
+    final listenedIds = history.map((track) => track.id).toSet();
+    final forYouIds = <String>{};
+    final forYou = <Track>[];
+    final seedVideoIds = <String>{};
+    final seeds = history
+        .where((track) =>
+            track.videoId != null && seedVideoIds.add(track.videoId!))
+        .take(3)
+        .toList(growable: false);
+
+    // Build the personal mix from several recent listening seeds, not from
+    // a generic genre query. Resolve seeds in parallel to keep the shelf fast.
+    final radioResults = await Future.wait(
+      seeds.map((seed) async {
+        final radio = YoutubeMusicRecommendations();
+        try {
+          return await radio.radioForVideo(seed.videoId!, limit: 10);
+        } catch (_) {
+          return const <Track>[];
+        } finally {
+          radio.close();
+        }
+      }),
+    );
+    for (final tracks in radioResults) {
+      for (final track in tracks) {
+        if (listenedIds.contains(track.id) ||
+            !forYouIds.add(track.id) ||
+            track.durationMs < 30000 ||
+            track.durationMs > const Duration(minutes: 15).inMilliseconds) {
+          continue;
+        }
+        forYou.add(track);
+        if (forYou.length >= 12) break;
+      }
+      if (forYou.length >= 12) break;
+    }
+
+    final topArtist = _mostPlayedArtist(history);
+    if (forYou.isEmpty && topArtist != null) {
+      try {
+        final fallback = await widget.handler.youtube.searchTracks(
+          '$topArtist songs and similar artists',
+          limit: 12,
+        );
+        for (final track in fallback) {
+          if (!listenedIds.contains(track.id) && forYouIds.add(track.id)) {
+            forYou.add(track);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted || generation != _personalizationGeneration) return;
+    setState(() {
+      _forYou = forYou.take(12).toList(growable: false);
+      _forYouLoading = false;
+    });
+
+    // A second, artist-led shelf complements the song-radio mix. It starts
+    // with the listener's most-played artist and excludes tracks already
+    // present in history or the For You mix.
+    if (topArtist != null) {
+      try {
+        final results = await widget.handler.youtube.searchTracks(
+          'artists and songs similar to $topArtist',
+          limit: 14,
+        );
+        final excluded = {...listenedIds, ...forYouIds};
+        final unique = <String>{};
+        final recommendations = results
+            .where((track) =>
+                !excluded.contains(track.id) && unique.add(track.id))
+            .take(10)
+            .toList(growable: false);
+        if (!mounted || generation != _personalizationGeneration) return;
+        setState(() {
+          _recommended = recommendations;
+          _recommendedLoading = false;
+        });
+      } catch (_) {
+        if (mounted && generation == _personalizationGeneration) {
+          setState(() {
+            _recommended = const [];
+            _recommendedLoading = false;
+          });
+        }
+      }
+    } else if (mounted && generation == _personalizationGeneration) {
+      setState(() {
+        _recommended = const [];
+        _recommendedLoading = false;
+      });
+    }
+  }
+
+  String? _mostPlayedArtist(List<Track> history) {
+    final counts = <String, int>{};
+    final displayNames = <String, String>{};
+    for (final track in history.take(30)) {
+      final artist = track.artist.trim();
+      if (artist.isEmpty || artist.toLowerCase() == 'unknown') continue;
+      final key = artist.toLowerCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+      displayNames[key] = artist;
+    }
+    if (counts.isEmpty) return null;
+    final key = counts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+    return displayNames[key];
   }
 
   Future<void> _loadTrending() async {
@@ -357,6 +511,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   List<Track> _currentQueue(Track track) {
     if (_query.trim().isNotEmpty && _results.isNotEmpty) return _results;
     if (_trending.contains(track)) return _trending;
+    if (_forYou.contains(track)) return _forYou;
+    if (_recommended.contains(track)) return _recommended;
+    if (_listeningHistory.contains(track)) return _listeningHistory;
     return _feed.tracks;
   }
 
@@ -596,13 +753,35 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   }
 
   Widget _browse() {
+    final topArtist = _mostPlayedArtist(_listeningHistory);
     return ListView(
       controller: _scrollController,
       padding: EdgeInsets.fromLTRB(20, 4, 20, widget.bottomContentInset),
       children: [
-        _endlessCard(),
-        const SizedBox(height: 22),
-        const PulseSectionTitle(title: 'Moods & genres'),
+        _forYouSection(),
+        const SizedBox(height: 28),
+        PulseSectionTitle(
+          title: 'Trending now',
+          trailing: 'This week',
+        ),
+        const SizedBox(height: 10),
+        SizedBox(height: 326, child: _trendingShelf()),
+        const SizedBox(height: 28),
+        PulseSectionTitle(
+          title: 'Recommended',
+          trailing: topArtist == null ? 'Picked for you' : 'Artist picks',
+        ),
+        const SizedBox(height: 10),
+        SizedBox(height: 208, child: _recommendedShelf()),
+        if (_listeningHistory.isNotEmpty) ...[
+          const SizedBox(height: 28),
+          const PulseSectionTitle(title: 'Recently played'),
+          const SizedBox(height: 10),
+          SizedBox(height: 194, child: _recentlyPlayedShelf()),
+        ],
+        const SizedBox(height: 30),
+        const PulseSectionTitle(title: 'Explore by mood'),
+        const SizedBox(height: 10),
         SizedBox(
           height: 40,
           child: ListView.separated(
@@ -616,34 +795,102 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 24),
-        const PulseSectionTitle(title: 'Trending on YouTube'),
-        SizedBox(height: 208, child: _trendingShelf()),
-        const SizedBox(height: 26),
+        const SizedBox(height: 18),
         PulseSectionTitle(
-          title: 'For you',
-          trailing: '${_feed.tracks.length} songs',
+          title: 'Explore ${_moods[_moodIndex].label}',
+          trailing: '${_feed.tracks.length} tracks',
         ),
+        const SizedBox(height: 6),
         if (_feed.tracks.isEmpty && _feedError != null)
           _DiscoverEmpty(
             icon: Icons.cloud_off_rounded,
-            title: 'Nothing to play yet',
+            title: 'This mix is unavailable',
             message: _feedError!,
           )
-        else if (_feed.tracks.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 30),
-            child: Center(child: CircularProgressIndicator()),
-          )
         else
-          for (var index = 0; index < _feed.tracks.length; index++)
+          for (final track in _feed.tracks.take(6))
             _songEntry(
-              _feed.tracks[index],
-              onTap: () =>
-                  _playFrom(_feed.tracks, _feed.tracks[index], fromFeed: true),
-              onMore: () => _showTrackOptions(_feed.tracks[index]),
+              track,
+              onTap: () => _playFrom(_feed.tracks, track, fromFeed: true),
+              onMore: () => _showTrackOptions(track),
             ),
         _feedFooter(),
+        const SizedBox(height: 18),
+        _endlessCard(),
+        const SizedBox(height: 12),
+      ],
+    );
+  }
+
+  Widget _forYouSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        PulseSectionTitle(
+          title: 'For you',
+          trailing: _listeningHistory.isEmpty
+              ? 'Personalized'
+              : 'Your listening',
+        ),
+        const SizedBox(height: 10),
+        if (_forYouLoading)
+          const SizedBox(
+            height: 176,
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2.4)),
+          )
+        else if (_forYou.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: pulseSurface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: pulseRaised),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.graphic_eq_rounded, color: pulseRed, size: 28),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Your taste, your mix',
+                        style: TextStyle(color: pulseText, fontWeight: FontWeight.w800),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        _listeningHistory.isEmpty
+                            ? 'Play a few songs and Pulse will build recommendations from your listening.'
+                            : 'Pulse is still finding a good match for your listening history.',
+                        style: TextStyle(color: pulseMuted, fontSize: 12, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          SizedBox(
+            height: 208,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _forYou.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
+              itemBuilder: (context, index) => _TrendingCard(
+                track: _forYou[index],
+                isPlaying: widget.isPlaying &&
+                    widget.currentTrackId == _forYou[index].id,
+                onTap: () => _playFrom(
+                  _forYou,
+                  _forYou[index],
+                  fromFeed: false,
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -777,15 +1024,146 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ),
       );
     }
+    final chart = _trending.take(5).toList(growable: false);
+    return Column(
+      children: [
+        if (chart.isNotEmpty)
+          Expanded(
+            child: ListView.separated(
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: chart.length,
+              separatorBuilder: (_, __) => Divider(
+                height: 1,
+                color: pulseRaised.withValues(alpha: 0.7),
+                indent: 58,
+              ),
+              itemBuilder: (context, index) {
+                final track = chart[index];
+                final playing = widget.isPlaying &&
+                    widget.currentTrackId == track.id;
+                return SizedBox(
+                  height: 62,
+                  child: InkWell(
+                    onTap: () => _playFrom(_trending, track, fromFeed: false),
+                    borderRadius: BorderRadius.circular(13),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 30,
+                          child: Text(
+                            '${index + 1}'.padLeft(2, '0'),
+                            style: TextStyle(
+                              color: index == 0 ? pulseRed : pulseMuted,
+                              fontSize: index == 0 ? 17 : 14,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                        PulseArtwork(
+                          size: 46,
+                          seed: track.id.hashCode,
+                          artworkUri: track.displayArtworkUri,
+                          borderRadius: 9,
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                track.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: playing ? pulseRed : pulseText,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                track.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: pulseMuted, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Play',
+                          onPressed: () => _playFrom(_trending, track, fromFeed: false),
+                          icon: Icon(
+                            playing ? Icons.graphic_eq_rounded : Icons.play_arrow_rounded,
+                            color: pulseRed,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _recommendedShelf() {
+    if (_recommendedLoading) {
+      return const Center(
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: CircularProgressIndicator(strokeWidth: 2.4),
+        ),
+      );
+    }
+    if (_recommended.isEmpty) {
+      return Center(
+        child: Text(
+          _listeningHistory.isEmpty
+              ? 'Keep listening to unlock more picks for your taste.'
+              : 'No similar tracks are available right now.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: pulseMuted, fontSize: 12),
+        ),
+      );
+    }
     return ListView.separated(
       scrollDirection: Axis.horizontal,
-      itemCount: _trending.length,
-      separatorBuilder: (context, index) => const SizedBox(width: 12),
+      itemCount: _recommended.length,
+      separatorBuilder: (_, __) => const SizedBox(width: 12),
       itemBuilder: (context, index) => _TrendingCard(
-        track: _trending[index],
-        isPlaying:
-            widget.isPlaying && widget.currentTrackId == _trending[index].id,
-        onTap: () => _playFrom(_trending, _trending[index], fromFeed: false),
+        track: _recommended[index],
+        isPlaying: widget.isPlaying &&
+            widget.currentTrackId == _recommended[index].id,
+        onTap: () => _playFrom(
+          _recommended,
+          _recommended[index],
+          fromFeed: false,
+        ),
+      ),
+    );
+  }
+
+  Widget _recentlyPlayedShelf() {
+    final seen = <String>{};
+    final recent = _listeningHistory
+        .where((track) => seen.add(track.id))
+        .take(10)
+        .toList(growable: false);
+    return ListView.separated(
+      scrollDirection: Axis.horizontal,
+      itemCount: recent.length,
+      separatorBuilder: (_, __) => const SizedBox(width: 12),
+      itemBuilder: (context, index) => _TrendingCard(
+        track: recent[index],
+        isPlaying: widget.isPlaying &&
+            widget.currentTrackId == recent[index].id,
+        onTap: () => _playFrom(recent, recent[index], fromFeed: false),
       ),
     );
   }

@@ -78,6 +78,7 @@ class PulseAudioHandler extends BaseAudioHandler
   Future<bool>? _sessionRestoreFuture;
   bool _sessionRestoreAttempted = false;
   int _lastPersistedPositionBucket = -1;
+  String? _lastRecordedListeningTrackId;
   List<Track> _tracks = const [];
   List<Track>? _libraryTracks;
 
@@ -720,7 +721,28 @@ class PulseAudioHandler extends BaseAudioHandler
     }
   }
 
+  Future<void> _recordListeningTrack(Track track) async {
+    try {
+      await _sessionStore.recordListeningTrack(track);
+    } catch (error) {
+      _logDiagnostic('listening history save failed: $error');
+    }
+  }
+
   void _broadcastState(PlaybackEvent event) {
+    // Count a track only after playback has actually started. The persisted
+    // history stays on-device and is used by Discover's For You mix.
+    final playingIndex = event.currentIndex;
+    if (_player.playing &&
+        playingIndex != null &&
+        playingIndex >= 0 &&
+        playingIndex < _tracks.length) {
+      final playedTrack = _tracks[playingIndex];
+      if (_lastRecordedListeningTrackId != playedTrack.id) {
+        _lastRecordedListeningTrackId = playedTrack.id;
+        unawaited(_recordListeningTrack(playedTrack));
+      }
+    }
     final processingState = switch (_player.processingState) {
       ProcessingState.idle => AudioProcessingState.idle,
       ProcessingState.loading => AudioProcessingState.loading,
