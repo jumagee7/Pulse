@@ -1509,6 +1509,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
     // header and variable-height text, so index * a fixed row height can land
     // above or below the active track.
     final activeTrackKey = GlobalKey();
+    var autoScrollScheduled = false;
+    var userHasScrolled = false;
+    Timer? autoScrollTimer;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1545,19 +1548,46 @@ class _PulseAppShellState extends State<_PulseAppShell>
                       ? queue[activeIndex].id
                       : null;
 
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!context.mounted) return;
-                    final targetContext = activeTrackKey.currentContext;
-                    if (targetContext == null) return;
-                    Scrollable.ensureVisible(
-                      targetContext,
-                      alignment: 0.25,
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeOutCubic,
+                  // Auto-position exactly once after the sheet has settled.
+                  // Do not fight the listener: any manual drag cancels the
+                  // pending jump and permanently takes control of scrolling.
+                  if (!autoScrollScheduled && !userHasScrolled) {
+                    autoScrollScheduled = true;
+                    autoScrollTimer = Timer(
+                      const Duration(milliseconds: 350),
+                      () {
+                        if (!context.mounted || userHasScrolled) return;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!context.mounted || userHasScrolled) return;
+                          final targetContext = activeTrackKey.currentContext;
+                          if (targetContext == null) return;
+                          unawaited(
+                            Scrollable.ensureVisible(
+                              targetContext,
+                              alignment: 0.25,
+                              duration: const Duration(milliseconds: 650),
+                              curve: Curves.easeInOutCubic,
+                            ),
+                          );
+                        });
+                      },
                     );
-                  });
+                  }
 
-                  return ListView(
+                  return NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification is ScrollStartNotification &&
+                          notification.dragDetails != null) {
+                        userHasScrolled = true;
+                        autoScrollTimer?.cancel();
+                        // Stop an in-progress automatic animation immediately.
+                        if (controller.hasClients) {
+                          controller.jumpTo(controller.offset);
+                        }
+                      }
+                      return false;
+                    },
+                    child: ListView(
                     controller: controller,
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                     children: [
@@ -1605,6 +1635,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
                           },
                         ),
                     ],
+                    ),
                   );
                 },
               );
@@ -1613,6 +1644,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         ),
       ),
     );
+    autoScrollTimer?.cancel();
   }
   void _showMessage(String message) {
     if (!mounted) return;
