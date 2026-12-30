@@ -410,14 +410,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Title (A-Z)'));
     await tester.pumpAndSettle();
-    // The enlarged Continue Watching card can push the video rows below
-    // the initial viewport, so bring the first sorted result into view before
-    // comparing row positions.
-    await tester.scrollUntilVisible(
-      find.text('Another Session').first,
-      240,
-      scrollable: find.byType(Scrollable).last,
-    );
+    // This is a layout/order test, so give the page enough vertical room
+    // to build both rows instead of depending on a scroll gesture.
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('Another Session').first).dy,
