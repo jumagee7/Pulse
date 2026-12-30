@@ -45,7 +45,7 @@ class LibraryStore {
     );
   }
 
-  /// Stores a bounded, de-duplicated history of tracks that actually started
+  /// Stores a bounded history of track play events that actually started
   /// playing. New plays are moved to the front so Discover can personalize
   /// recommendations without uploading listening data.
   Future<void> recordListeningTrack(Track track) async {
