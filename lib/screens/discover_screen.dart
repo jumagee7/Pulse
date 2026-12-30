@@ -16,8 +16,8 @@ typedef _Mood = ({String label, String query, IconData icon});
 
 const _moods = <_Mood>[
   (
-    label: 'Trending',
-    query: 'trending music this week',
+    label: 'Fresh Hits',
+    query: 'new music hits this week',
     icon: Icons.local_fire_department_rounded,
   ),
   (label: 'Afrobeats', query: 'afrobeats hits', icon: Icons.waves_rounded),
@@ -193,25 +193,29 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         .toList(growable: false);
 
     // Build the personal mix from several recent listening seeds, not from
-    // a generic genre query. Radio results are merged and de-duplicated.
-    for (final seed in seeds) {
-      final radio = YoutubeMusicRecommendations();
-      try {
-        final tracks = await radio.radioForVideo(seed.videoId!, limit: 10);
-        for (final track in tracks) {
-          if (listenedIds.contains(track.id) ||
-              !forYouIds.add(track.id) ||
-              track.durationMs < 30000 ||
-              track.durationMs > const Duration(minutes: 15).inMilliseconds) {
-            continue;
-          }
-          forYou.add(track);
-          if (forYou.length >= 12) break;
+    // a generic genre query. Resolve seeds in parallel to keep the shelf fast.
+    final radioResults = await Future.wait(
+      seeds.map((seed) async {
+        final radio = YoutubeMusicRecommendations();
+        try {
+          return await radio.radioForVideo(seed.videoId!, limit: 10);
+        } catch (_) {
+          return const <Track>[];
+        } finally {
+          radio.close();
         }
-      } catch (_) {
-        // One unavailable radio seed should not block the remaining seeds.
-      } finally {
-        radio.close();
+      }),
+    );
+    for (final tracks in radioResults) {
+      for (final track in tracks) {
+        if (listenedIds.contains(track.id) ||
+            !forYouIds.add(track.id) ||
+            track.durationMs < 30000 ||
+            track.durationMs > const Duration(minutes: 15).inMilliseconds) {
+          continue;
+        }
+        forYou.add(track);
+        if (forYou.length >= 12) break;
       }
       if (forYou.length >= 12) break;
     }
