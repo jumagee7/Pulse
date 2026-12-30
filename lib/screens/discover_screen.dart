@@ -185,8 +185,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final listenedIds = history.map((track) => track.id).toSet();
     final forYouIds = <String>{};
     final forYou = <Track>[];
+    final seedVideoIds = <String>{};
     final seeds = history
-        .where((track) => track.videoId != null)
+        .where((track) =>
+            track.videoId != null && seedVideoIds.add(track.videoId!))
         .take(3)
         .toList(growable: false);
 
@@ -1140,7 +1142,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   }
 
   Widget _recentlyPlayedShelf() {
-    final recent = _listeningHistory.take(10).toList(growable: false);
+    final seen = <String>{};
+    final recent = _listeningHistory
+        .where((track) => seen.add(track.id))
+        .take(10)
+        .toList(growable: false);
     return ListView.separated(
       scrollDirection: Axis.horizontal,
       itemCount: recent.length,
