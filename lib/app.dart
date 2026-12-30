@@ -1559,15 +1559,54 @@ class _PulseAppShellState extends State<_PulseAppShell>
                         if (!context.mounted || userHasScrolled) return;
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (!context.mounted || userHasScrolled) return;
-                          final targetContext = activeTrackKey.currentContext;
-                          if (targetContext == null) return;
+                          // ListView lazily builds children outside the
+                          // viewport. The active row may therefore have no
+                          // BuildContext yet when the sheet first opens.
+                          // First move near its estimated position so Flutter
+                          // builds that row, then align it precisely by key.
+                          if (!controller.hasClients ||
+                              !controller.position.hasContentDimensions) {
+                            return;
+                          }
+                          final position = controller.position;
+                          final progress = queue.length <= 1
+                              ? 0.0
+                              : activeIndex.clamp(0, queue.length - 1) /
+                                  (queue.length - 1);
+                          final estimatedOffset =
+                              position.maxScrollExtent * progress;
                           unawaited(
-                            Scrollable.ensureVisible(
-                              targetContext,
-                              alignment: 0.25,
-                              duration: const Duration(milliseconds: 650),
-                              curve: Curves.easeInOutCubic,
-                            ),
+                            controller
+                                .animateTo(
+                                  estimatedOffset,
+                                  duration: const Duration(milliseconds: 350),
+                                  curve: Curves.easeOutCubic,
+                                )
+                                .then((_) {
+                                  if (!context.mounted || userHasScrolled) {
+                                    return;
+                                  }
+                                  WidgetsBinding.instance.addPostFrameCallback((
+                                    _,
+                                  ) {
+                                    if (!context.mounted || userHasScrolled) {
+                                      return;
+                                    }
+                                    final targetContext =
+                                        activeTrackKey.currentContext;
+                                    if (targetContext == null) return;
+                                    unawaited(
+                                      Scrollable.ensureVisible(
+                                        targetContext,
+                                        alignment: 0.25,
+                                        duration: const Duration(
+                                          milliseconds: 450,
+                                        ),
+                                        curve: Curves.easeInOutCubic,
+                                      ),
+                                    );
+                                  });
+                                }),
                           );
                         });
                       },
