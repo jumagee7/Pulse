@@ -1636,7 +1636,6 @@ class _PulseAppShellState extends State<_PulseAppShell>
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: pulseText),
                               ),
                               subtitle: Text(
                                 queue[index].artist,

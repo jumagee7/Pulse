@@ -124,10 +124,6 @@ ThemeData pulseTheme() => ThemeData(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       side: BorderSide(color: Colors.white.withValues(alpha: 0.14), width: 1),
     ),
-    modalShape: RoundedRectangleBorder(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      side: BorderSide(color: Colors.white.withValues(alpha: 0.14), width: 1),
-    ),
   ),
   appBarTheme: AppBarTheme(
     backgroundColor: pulseBackground,
