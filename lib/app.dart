@@ -1580,10 +1580,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
                           notification.dragDetails != null) {
                         userHasScrolled = true;
                         autoScrollTimer?.cancel();
-                        // Stop an in-progress automatic animation immediately.
-                        if (controller.hasClients) {
-                          controller.jumpTo(controller.offset);
-                        }
+                        // A user drag automatically interrupts Flutter's driven
+                        // scroll activity. Avoid jumpTo here: resetting the
+                        // scroll activity makes manual dragging feel sticky.
                       }
                       return false;
                     },
