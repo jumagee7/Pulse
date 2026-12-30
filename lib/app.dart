@@ -1630,6 +1630,10 @@ class _PulseAppShellState extends State<_PulseAppShell>
                                   : Icon(Icons.music_note, color: pulseMuted),
                               title: Text(
                                 queue[index].title,
+                                style: TextStyle(
+                                  color: isCurrent ? pulseRed : pulseText,
+                                  fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(color: pulseText),
