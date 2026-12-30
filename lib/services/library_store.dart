@@ -9,6 +9,7 @@ class LibraryStore {
   static const _favoritesKey = 'pulse.favorites.v1';
   static const _playlistsKey = 'pulse.playlists.v1';
   static const _playbackKey = 'pulse.playback.v1';
+  static const _listeningHistoryKey = 'pulse.listeningHistory.v1';
   static const _videoPlaybackKey = 'pulse.videoPlayback.v1';
   static const _librarySortKey = 'pulse.librarySort.v1';
   static const _songDisplayKey = 'pulse.songDisplay.v1';
@@ -41,6 +42,51 @@ class LibraryStore {
       _playlistsKey,
       jsonEncode(playlists.map((playlist) => playlist.toJson()).toList()),
     );
+  }
+
+  /// Stores a bounded, de-duplicated history of tracks that actually started
+  /// playing. New plays are moved to the front so Discover can personalize
+  /// recommendations without uploading listening data.
+  Future<void> recordListeningTrack(Track track) async {
+    final preferences = await SharedPreferences.getInstance();
+    final encoded = preferences.getString(_listeningHistoryKey);
+    final history = <Track>[];
+    if (encoded != null) {
+      try {
+        final decoded = jsonDecode(encoded);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (_isTrackData(item)) {
+              history.add(Track.fromJson(item as Map<String, dynamic>));
+            }
+          }
+        }
+      } catch (_) {
+        // A malformed history should not block playback.
+      }
+    }
+    history.removeWhere((item) => item.id == track.id);
+    history.insert(0, track);
+    await preferences.setString(
+      _listeningHistoryKey,
+      jsonEncode(history.take(60).map((item) => item.toJson()).toList()),
+    );
+  }
+
+  Future<List<Track>> loadListeningHistory() async {
+    final preferences = await SharedPreferences.getInstance();
+    final encoded = preferences.getString(_listeningHistoryKey);
+    if (encoded == null) return const [];
+    try {
+      final decoded = jsonDecode(encoded);
+      if (decoded is! List) return const [];
+      return decoded
+          .where(_isTrackData)
+          .map((item) => Track.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<String?> loadLibrarySort() async {
