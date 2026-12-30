@@ -322,52 +322,61 @@ class _ContinueWatchingCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(11),
-          child: Row(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(
-                width: 116,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
                 child: _VideoArtwork(
                   video: video,
                   aspectRatio: 16 / 10,
-                  large: false,
+                  large: true,
                 ),
               ),
-              const SizedBox(width: 13),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      video.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: pulseText,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                      ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          video.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: pulseText,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          'Continue at ${_formatDuration(position.inMilliseconds)}',
+                          style: const TextStyle(color: pulseMuted, fontSize: 11),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Continue at ${_formatDuration(position.inMilliseconds)}',
-                      style: const TextStyle(color: pulseMuted, fontSize: 11),
-                    ),
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 4,
-                        backgroundColor: pulseRaised,
-                        color: pulseRed,
-                      ),
-                    ),
-                  ],
+                  ),
+                  const SizedBox(width: 10),
+                  Icon(
+                    Icons.play_circle_fill_rounded,
+                    color: Theme.of(context).colorScheme.primary,
+                    size: 36,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 4,
+                  backgroundColor: pulseRaised,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
               ),
-              const SizedBox(width: 8),
-              Icon(Icons.play_circle_fill_rounded, color: pulseRed, size: 32),
             ],
           ),
         ),
@@ -389,7 +398,7 @@ class _ContinueEmptyCard extends StatelessWidget {
     ),
     child: Row(
       children: [
-        Icon(Icons.play_circle_outline_rounded, color: pulseRed, size: 28),
+        Icon(Icons.play_circle_outline_rounded, color: Theme.of(context).colorScheme.primary, size: 28),
         SizedBox(width: 12),
         Expanded(
           child: Text(
