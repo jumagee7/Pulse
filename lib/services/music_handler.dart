@@ -721,6 +721,14 @@ class PulseAudioHandler extends BaseAudioHandler
     }
   }
 
+  Future<void> _recordListeningTrack(Track track) async {
+    try {
+      await _sessionStore.recordListeningTrack(track);
+    } catch (error) {
+      _logDiagnostic('listening history save failed: $error');
+    }
+  }
+
   void _broadcastState(PlaybackEvent event) {
     // Count a track only after playback has actually started. The persisted
     // history stays on-device and is used by Discover's For You mix.
@@ -732,7 +740,7 @@ class PulseAudioHandler extends BaseAudioHandler
       final playedTrack = _tracks[playingIndex];
       if (_lastRecordedListeningTrackId != playedTrack.id) {
         _lastRecordedListeningTrackId = playedTrack.id;
-        unawaited(_sessionStore.recordListeningTrack(playedTrack));
+        unawaited(_recordListeningTrack(playedTrack));
       }
     }
     final processingState = switch (_player.processingState) {
