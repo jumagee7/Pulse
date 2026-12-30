@@ -765,7 +765,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         const SizedBox(height: 28),
         PulseSectionTitle(
           title: 'Recommended',
-          trailing: topArtist == null ? 'Picked for you' : 'Because you play $topArtist',
+          trailing: topArtist == null ? 'Picked for you' : 'Artist picks',
         ),
         const SizedBox(height: 10),
         SizedBox(height: 208, child: _recommendedShelf()),
@@ -826,7 +826,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           title: 'For you',
           trailing: _listeningHistory.isEmpty
               ? 'Personalized'
-              : 'Based on your listening',
+              : 'Your listening',
         ),
         const SizedBox(height: 10),
         if (_forYouLoading)
@@ -857,7 +857,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       ),
                       SizedBox(height: 4),
                       Text(
-                        'Play a few songs and Pulse will build recommendations from your listening.',
+                        _listeningHistory.isEmpty
+                            ? 'Play a few songs and Pulse will build recommendations from your listening.'
+                            : 'Pulse is still finding a good match for your listening history.',
                         style: TextStyle(color: pulseMuted, fontSize: 12, height: 1.4),
                       ),
                     ],
@@ -1118,7 +1120,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     if (_recommended.isEmpty) {
       return const Center(
         child: Text(
-          'Keep listening to unlock more picks for your taste.',
+          _listeningHistory.isEmpty
+              ? 'Keep listening to unlock more picks for your taste.'
+              : 'No similar tracks are available right now.',
           textAlign: TextAlign.center,
           style: TextStyle(color: pulseMuted, fontSize: 12),
         ),
