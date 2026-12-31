@@ -16,6 +16,7 @@ import 'screens/music_screens.dart';
 import 'screens/video_screens.dart';
 import 'services/battery_service.dart';
 import 'services/cast_service.dart';
+import 'widgets/cast_remote.dart';
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'services/download_store.dart';
 import 'services/equalizer_service.dart';
@@ -1026,7 +1027,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1066,6 +1067,10 @@ class _PulseAppShellState extends State<_PulseAppShell>
                 ],
               ),
               const SizedBox(height: 8),
+              if (PulseCastService.instance.isConnected) ...[
+                CastRemote(handler: widget.handler),
+                const SizedBox(height: 12),
+              ],
               StreamBuilder<List<GoogleCastDevice>>(
                 stream: GoogleCastDiscoveryManager.instance.devicesStream,
                 builder: (context, snapshot) {
@@ -1119,6 +1124,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
                           trailing: const Icon(Icons.chevron_right, color: pulseMuted),
                           onTap: () async {
                             try {
+                              final resumeAt = widget.handler.player.position;
                               await GoogleCastSessionManager.instance.startSessionWithDevice(device);
                               final queue = widget.handler.queuedTracks;
                               final queueIndex = widget.handler.currentIndex ??
@@ -1129,7 +1135,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
                                 widget.handler,
                                 // Handoff from the phone at its current
                                 // position instead of restarting the song.
-                                startPosition: widget.handler.player.position,
+                                startPosition: resumeAt,
                               );
                               if (sheetContext.mounted) Navigator.pop(sheetContext);
                               if (mounted) _showMessage('Casting to ${device.friendlyName}.');
