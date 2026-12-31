@@ -584,7 +584,16 @@ class PulseAudioHandler extends BaseAudioHandler
 
   Future<List<Track>> _browseTracks() async {
     final library = await _browseLibrary();
-    return library.isNotEmpty ? library : _tracks;
+    if (library.isNotEmpty) return library;
+
+    // Android Auto can start AudioService before MainActivity (and its custom
+    // MediaCatalog MethodChannel) has ever been created. In that cold-start
+    // path, fall back to the last persisted playback queue so the browser root
+    // still exposes playable media instead of an empty catalogue.
+    if (_tracks.isEmpty) {
+      await _restoreSavedSession();
+    }
+    return _tracks;
   }
 
   Future<List<Track>> _browseLibrary() async {
