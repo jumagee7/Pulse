@@ -171,20 +171,12 @@ class PulseCastService {
     // Rotate it so the selected/current item is first, while retaining IDs
     // so receiver status can still map back to the original local queue.
     final shuffleEnabled = handler.player.shuffleModeEnabled;
-    final playOrder = shuffleEnabled
-        ? List<int>.from(handler.player.shuffleIndices)
-        : List<int>.generate(tracks.length, (index) => index);
-    final safeOrder = playOrder
-        .where((index) => index >= 0 && index < tracks.length)
-        .toList();
-    final orderedIndices = shuffleEnabled
-        ? <int>[
-            initialIndex,
-            ...safeOrder.where((index) => index != initialIndex),
-            ...List<int>.generate(tracks.length, (index) => index)
-                .where((index) => index != initialIndex && !safeOrder.contains(index)),
-          ]
-        : safeOrder;
+    final orderedIndices = buildCastQueueOrder(
+      tracks.length,
+      initialIndex,
+      shuffleEnabled: shuffleEnabled,
+      shuffleIndices: handler.player.shuffleIndices,
+    );
     final remoteTracks = orderedIndices.map((index) => tracks[index]).toList();
     final remoteStartIndex = shuffleEnabled ? 0 : initialIndex;
 
@@ -868,6 +860,34 @@ class PulseCastService {
     _tracksById.clear();
     _preparedFiles.clear();
   }
+}
+
+/// Returns original queue indices in the order to send to Cast.
+/// When shuffle is active, the currently selected item is rotated to the
+/// front and every valid local index appears exactly once.
+List<int> buildCastQueueOrder(
+  int trackCount,
+  int currentIndex, {
+  required bool shuffleEnabled,
+  List<int> shuffleIndices = const [],
+}) {
+  if (trackCount <= 0 || currentIndex < 0 || currentIndex >= trackCount) {
+    throw ArgumentError('A valid queue length and current index are required.');
+  }
+  if (!shuffleEnabled) {
+    return List<int>.generate(trackCount, (index) => index);
+  }
+  final order = <int>[];
+  for (final index in shuffleIndices) {
+    if (index >= 0 && index < trackCount && !order.contains(index)) {
+      order.add(index);
+    }
+  }
+  for (var index = 0; index < trackCount; index++) {
+    if (!order.contains(index)) order.add(index);
+  }
+  final pivot = order.indexOf(currentIndex);
+  return <int>[...order.skip(pivot), ...order.take(pivot)];
 }
 
 /// Inclusive byte bounds for one HTTP Range header, or null when invalid.
