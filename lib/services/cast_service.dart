@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:flutter/services.dart';
+import 'package:just_audio/just_audio.dart';
 
 import '../models/track.dart';
 import 'music_handler.dart';
@@ -161,6 +162,28 @@ class PulseCastService {
     _activeVideoId = null;
     _lastRemoteContentId = tracks[initialIndex].id;
     _lastRemotePosition = startPosition;
+
+    // Mirror the local player's effective shuffle order on the receiver.
+    // Rotate it so the selected/current item is first, while retaining IDs
+    // so receiver status can still map back to the original local queue.
+    final shuffleEnabled = handler.player.shuffleModeEnabled;
+    final playOrder = shuffleEnabled
+        ? List<int>.from(handler.player.shuffleIndices)
+        : List<int>.generate(tracks.length, (index) => index);
+    final safeOrder = playOrder
+        .where((index) => index >= 0 && index < tracks.length)
+        .toList();
+    final orderedIndices = shuffleEnabled
+        ? <int>[
+            initialIndex,
+            ...safeOrder.where((index) => index != initialIndex),
+            ...List<int>.generate(tracks.length, (index) => index)
+                .where((index) => index != initialIndex && !safeOrder.contains(index)),
+          ]
+        : safeOrder;
+    final remoteTracks = orderedIndices.map((index) => tracks[index]).toList();
+    final remoteStartIndex = shuffleEnabled ? 0 : initialIndex;
+
     _tracksById
       ..clear()
       ..addEntries(tracks.map((track) => MapEntry(track.id, track)));
@@ -171,12 +194,12 @@ class PulseCastService {
       throw StateError('Pulse could not start its local casting bridge.');
     }
 
-    final activeTrack = tracks[initialIndex];
+    final activeTrack = remoteTracks[remoteStartIndex];
     final activeMime = activeTrack.videoId != null && !activeTrack.isDownloaded
         ? await handler.youtube.resolveAudioMimeType(activeTrack.videoId!)
         : null;
     if (generation != _queueLoadGeneration || !isConnected) return;
-    final items = tracks.asMap().entries.map((entry) {
+    final items = remoteTracks.asMap().entries.map((entry) {
       final track = entry.value;
       final ext = (track.downloadPath ?? track.path).toLowerCase();
       final mime = entry.key == initialIndex && activeMime != null
@@ -243,8 +266,14 @@ class PulseCastService {
     await GoogleCastRemoteMediaClient.instance.queueLoadItems(
       items,
       options: GoogleCastQueueLoadOptions(
-        startIndex: initialIndex,
+        startIndex: remoteStartIndex,
         playPosition: startPosition,
+        repeatMode: switch (handler.player.loopMode) {
+          LoopMode.one => GoogleCastMediaRepeatMode.single,
+          LoopMode.all when shuffleEnabled => GoogleCastMediaRepeatMode.allAndShuffle,
+          LoopMode.all => GoogleCastMediaRepeatMode.all,
+          _ => GoogleCastMediaRepeatMode.off,
+        },
       ),
     );
     if (generation != _queueLoadGeneration) return;
