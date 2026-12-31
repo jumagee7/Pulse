@@ -422,24 +422,50 @@ class PulseMusicWidget : AppWidgetProvider() {
                             CONTROL_PREVIOUS -> controls.skipToPrevious()
                             CONTROL_NEXT -> controls.skipToNext()
                             CONTROL_SHUFFLE -> {
-                                val mode = if (
-                                    controller.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_NONE
-                                ) {
+                                // Fall back to Pulse's last published state if the
+                                // media session briefly reports an invalid mode.
+                                val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                val currentMode = controller.shuffleMode.takeIf {
+                                    it == PlaybackStateCompat.SHUFFLE_MODE_NONE ||
+                                        it == PlaybackStateCompat.SHUFFLE_MODE_ALL
+                                } ?: if (preferences.getBoolean("shuffle", false)) {
                                     PlaybackStateCompat.SHUFFLE_MODE_ALL
                                 } else {
                                     PlaybackStateCompat.SHUFFLE_MODE_NONE
                                 }
-                                controls.setShuffleMode(mode)
+                                val nextMode = if (currentMode == PlaybackStateCompat.SHUFFLE_MODE_ALL) {
+                                    PlaybackStateCompat.SHUFFLE_MODE_NONE
+                                } else {
+                                    PlaybackStateCompat.SHUFFLE_MODE_ALL
+                                }
+                                controls.setShuffleMode(nextMode)
+                                preferences.edit()
+                                    .putBoolean("shuffle", nextMode == PlaybackStateCompat.SHUFFLE_MODE_ALL)
+                                    .apply()
                             }
                             CONTROL_REPEAT -> {
-                                val mode = when (controller.repeatMode) {
-                                    PlaybackStateCompat.REPEAT_MODE_NONE ->
-                                        PlaybackStateCompat.REPEAT_MODE_ALL
-                                    PlaybackStateCompat.REPEAT_MODE_ALL ->
-                                        PlaybackStateCompat.REPEAT_MODE_ONE
+                                // Cycle repeat: off -> all -> one -> off.
+                                val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                val currentMode = controller.repeatMode.takeIf {
+                                    it == PlaybackStateCompat.REPEAT_MODE_NONE ||
+                                        it == PlaybackStateCompat.REPEAT_MODE_ALL ||
+                                        it == PlaybackStateCompat.REPEAT_MODE_ONE
+                                } ?: when (preferences.getInt("repeat", 0)) {
+                                    1 -> PlaybackStateCompat.REPEAT_MODE_ONE
+                                    2 -> PlaybackStateCompat.REPEAT_MODE_ALL
                                     else -> PlaybackStateCompat.REPEAT_MODE_NONE
                                 }
-                                controls.setRepeatMode(mode)
+                                val nextMode = when (currentMode) {
+                                    PlaybackStateCompat.REPEAT_MODE_NONE -> PlaybackStateCompat.REPEAT_MODE_ALL
+                                    PlaybackStateCompat.REPEAT_MODE_ALL -> PlaybackStateCompat.REPEAT_MODE_ONE
+                                    else -> PlaybackStateCompat.REPEAT_MODE_NONE
+                                }
+                                controls.setRepeatMode(nextMode)
+                                preferences.edit().putInt("repeat", when (nextMode) {
+                                    PlaybackStateCompat.REPEAT_MODE_ONE -> 1
+                                    PlaybackStateCompat.REPEAT_MODE_ALL -> 2
+                                    else -> 0
+                                }).apply()
                             }
                         }
                         updateWidgetFromController(context, controller)
@@ -594,6 +620,27 @@ class PulseMusicWidget : AppWidgetProvider() {
                         state.state == PlaybackStateCompat.STATE_BUFFERING,
                 )
                 editor.putLong("position", state.position.coerceAtLeast(0L))
+                if (state.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_NONE ||
+                    state.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_ALL
+                ) {
+                    editor.putBoolean(
+                        "shuffle",
+                        state.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_ALL,
+                    )
+                }
+                if (state.repeatMode == PlaybackStateCompat.REPEAT_MODE_NONE ||
+                    state.repeatMode == PlaybackStateCompat.REPEAT_MODE_ONE ||
+                    state.repeatMode == PlaybackStateCompat.REPEAT_MODE_ALL
+                ) {
+                    editor.putInt(
+                        "repeat",
+                        when (state.repeatMode) {
+                            PlaybackStateCompat.REPEAT_MODE_ONE -> 1
+                            PlaybackStateCompat.REPEAT_MODE_ALL -> 2
+                            else -> 0
+                        },
+                    )
+                }
             }
             editor.apply()
             val manager = AppWidgetManager.getInstance(context)
