@@ -430,6 +430,10 @@ class PulseAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> stop() async {
+    if (PulseCastService.instance.isConnected) {
+      await PulseCastService.instance.stopOnCast();
+      return;
+    }
     await _persistPlaybackSession();
     await _player.stop();
     await super.stop();
@@ -730,6 +734,9 @@ class PulseAudioHandler extends BaseAudioHandler
   }
 
   void _broadcastState(PlaybackEvent event) {
+    // The Cast receiver is authoritative during a remote session. Ignore
+    // state emitted by the intentionally paused local decoder.
+    if (PulseCastService.instance.isConnected) return;
     // Count a track only after playback has actually started. The persisted
     // history stays on-device and is used by Discover's For You mix.
     final playingIndex = event.currentIndex;

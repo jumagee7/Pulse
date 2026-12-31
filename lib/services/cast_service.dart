@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:flutter/services.dart';
+import 'package:just_audio/just_audio.dart';
 
 import '../models/track.dart';
 import 'music_handler.dart';
@@ -25,29 +27,87 @@ class PulseCastService {
   final Map<String, String> _preparedFiles = {};
   PulseAudioHandler? _handler;
   StreamSubscription<dynamic>? _mediaStatusSubscription;
+  StreamSubscription<dynamic>? _sessionSubscription;
+  StreamSubscription<dynamic>? _queueSubscription;
+  StreamSubscription<dynamic>? _loopModeSubscription;
+  StreamSubscription<dynamic>? _shuffleModeSubscription;
+  StreamSubscription<dynamic>? _shuffleIndicesSubscription;
   Timer? _remotePositionTimer;
+  Timer? _queueModeSyncTimer;
+  Duration _lastRemotePosition = Duration.zero;
+  String? _lastRemoteContentId;
+  bool _disconnecting = false;
+  bool _recoveringSession = false;
   // Prevent a slower earlier selection from overwriting a newer Cast queue.
   int _queueLoadGeneration = 0;
+  final String _token = List.generate(16,
+    (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  Duration? _seekTarget;
+  DateTime _seekDeadline = DateTime(0);
+  Duration _lastPosition = Duration.zero;
+  int? _lastIndex;
+  int _lostTicks = 0;
+
+  bool get isCastingAudio => isConnected && _activeVideoId == null && _tracksById.isNotEmpty;
+  Duration get position {
+    final actual = GoogleCastRemoteMediaClient.instance.playerPosition;
+    final target = _seekTarget;
+    if (target == null) return actual;
+    if (DateTime.now().isBefore(_seekDeadline) &&
+        (actual - target).abs() > const Duration(seconds: 2)) return target;
+    _seekTarget = null;
+    return actual;
+  }
+  double get volume => GoogleCastSessionManager.instance.currentSession?.currentDeviceVolume ?? 0;
+  void setVolume(double value) =>
+      GoogleCastSessionManager.instance.setDeviceVolume(value.clamp(0.0, 1.0));
+  Future<void> seekBy(Duration delta, PulseAudioHandler handler) {
+    var next = (isConnected ? position : handler.player.position) + delta;
+    final length = handler.mediaItem.value?.duration;
+    if (next < Duration.zero) next = Duration.zero;
+    if (length != null && next > length) next = length;
+    return seek(next, handler);
+  }
 
   bool get isConnected => GoogleCastSessionManager.instance.connectionState == GoogleCastConnectState.connected;
+  Duration get lastRemotePosition => _lastRemotePosition;
 
   Future<void> initialize() async {
     if (!Platform.isAndroid) return;
     GoogleCastContext.instance.setSharedInstanceWithOptions(
       GoogleCastOptionsAndroid(
         appId: GoogleCastDiscoveryCriteria.kDefaultApplicationId,
+        // Keep receiver playback alive if Pulse is terminated normally.
         stopCastingOnAppTerminated: false,
       ),
     );
+    _sessionSubscription ??= GoogleCastSessionManager.instance.currentSessionStream.listen((session) {
+      final state = session?.connectionState ??
+          GoogleCastSessionManager.instance.connectionState;
+      if (state == GoogleCastConnectState.disconnected &&
+          !_disconnecting && _handler != null) {
+        unawaited(_recoverAfterSessionEnd());
+      }
+    });
   }
 
   Future<void> castTrack(Track track, PulseAudioHandler handler) =>
       castQueue([track], 0, handler);
 
-  Future<void> castVideo(VideoTrack video, PulseAudioHandler handler) async {
+  Future<void> castVideo(
+    VideoTrack video,
+    PulseAudioHandler handler, {
+    Duration startPosition = Duration.zero,
+  }) async {
     if (!isConnected) throw StateError('Connect to a Cast device first.');
+    // The remote video becomes the active output; never leave phone audio
+    // playing underneath it.
+    await handler.player.pause();
+    ++_queueLoadGeneration;
     _handler = handler;
     _activeVideoId = video.id;
+    _lastRemoteContentId = video.id;
+    _lastRemotePosition = startPosition;
     _tracksById.clear();
     await _ensureServer();
     final host = _host;
@@ -61,7 +121,7 @@ class PulseCastService {
       host: host,
       port: server.port,
       path: '/pulse-video',
-      queryParameters: {'id': video.id},
+      queryParameters: {'id': video.id, 'k': _token},
     );
     final lower = video.path.toLowerCase();
     final mime = lower.endsWith('.webm')
@@ -81,6 +141,7 @@ class PulseCastService {
         metadata: GoogleCastMovieMediaMetadata(title: video.title),
       ),
       autoPlay: true,
+      playPosition: startPosition,
     );
     handler.mediaItem.add(MediaItem(
       id: video.id,
@@ -105,6 +166,22 @@ class PulseCastService {
     final generation = ++_queueLoadGeneration;
     _handler = handler;
     _activeVideoId = null;
+    _lastRemoteContentId = tracks[initialIndex].id;
+    _lastRemotePosition = startPosition;
+
+    // Mirror the local player's effective shuffle order on the receiver.
+    // Rotate it so the selected/current item is first, while retaining IDs
+    // so receiver status can still map back to the original local queue.
+    final shuffleEnabled = handler.player.shuffleModeEnabled;
+    final orderedIndices = buildCastQueueOrder(
+      tracks.length,
+      initialIndex,
+      shuffleEnabled: shuffleEnabled,
+      shuffleIndices: handler.player.shuffleIndices,
+    );
+    final remoteTracks = orderedIndices.map((index) => tracks[index]).toList();
+    final remoteStartIndex = shuffleEnabled ? 0 : initialIndex;
+
     _tracksById
       ..clear()
       ..addEntries(tracks.map((track) => MapEntry(track.id, track)));
@@ -115,12 +192,12 @@ class PulseCastService {
       throw StateError('Pulse could not start its local casting bridge.');
     }
 
-    final activeTrack = tracks[initialIndex];
+    final activeTrack = remoteTracks[remoteStartIndex];
     final activeMime = activeTrack.videoId != null && !activeTrack.isDownloaded
         ? await handler.youtube.resolveAudioMimeType(activeTrack.videoId!)
         : null;
     if (generation != _queueLoadGeneration || !isConnected) return;
-    final items = tracks.asMap().entries.map((entry) {
+    final items = remoteTracks.asMap().entries.map((entry) {
       final track = entry.value;
       final ext = (track.downloadPath ?? track.path).toLowerCase();
       final mime = entry.key == initialIndex && activeMime != null
@@ -136,7 +213,7 @@ class PulseCastService {
                       : ext.endsWith('.wav')
                           ? 'audio/wav'
                           : 'audio/mpeg';
-      final artwork = Uri.tryParse(track.artworkUri ?? '');
+      final artwork = Uri.tryParse(track.displayArtworkUri ?? '');
       final remoteArtwork = artwork != null &&
           (artwork.scheme == 'https' || artwork.scheme == 'http');
       // Local tracks may have their only cover embedded in the audio file.
@@ -150,7 +227,7 @@ class PulseCastService {
                   host: host,
                   port: server.port,
                   path: '/pulse-artwork',
-                  queryParameters: {'id': track.id},
+                  queryParameters: {'id': track.id, 'k': _token}
                 )
               : null;
       final images = artworkUrl == null
@@ -161,7 +238,7 @@ class PulseCastService {
         host: host,
         port: server.port,
         path: '/pulse-audio',
-        queryParameters: {'id': track.id},
+        queryParameters: {'id': track.id, 'k': _token}
       );
       return GoogleCastQueueItem(
         mediaInformation: GoogleCastMediaInformation(
@@ -187,8 +264,14 @@ class PulseCastService {
     await GoogleCastRemoteMediaClient.instance.queueLoadItems(
       items,
       options: GoogleCastQueueLoadOptions(
-        startIndex: initialIndex,
+        startIndex: remoteStartIndex,
         playPosition: startPosition,
+        repeatMode: switch (handler.player.loopMode) {
+          LoopMode.one => GoogleCastMediaRepeatMode.single,
+          LoopMode.all when shuffleEnabled => GoogleCastMediaRepeatMode.allAndShuffle,
+          LoopMode.all => GoogleCastMediaRepeatMode.all,
+          _ => GoogleCastMediaRepeatMode.off,
+        },
       ),
     );
     if (generation != _queueLoadGeneration) return;
@@ -208,16 +291,22 @@ class PulseCastService {
 
     void publishRemoteState(dynamic status) {
       final contentId = status?.mediaInformation?.contentId;
+      _lastRemoteContentId = contentId as String?;
+      _lastRemotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
       final track = contentId == null ? null : _tracksById[contentId];
       if (track != null && handler.mediaItem.value?.id != track.id) {
         unawaited(handler.publishTrackMetadata(track));
       }
+      _lastPosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+      _lastRemotePosition = _lastPosition;
       final index = contentId == null
           ? null
           : handler.queuedTracks.indexWhere((item) => item.id == contentId);
+      if (index != null && index >= 0) _lastIndex = index;
       handler.publishCastPlaybackState(
-        playing: status?.playerState == CastMediaPlayerState.playing,
-        position: GoogleCastRemoteMediaClient.instance.playerPosition,
+        playing: status?.playerState == CastMediaPlayerState.playing ||
+            status?.playerState == CastMediaPlayerState.buffering,
+        position: _lastPosition,
         queueIndex: index != null && index >= 0 ? index : null,
       );
     }
@@ -227,40 +316,102 @@ class PulseCastService {
       publishRemoteState,
     );
 
+    // Mirror queue edits and local repeat/shuffle changes while the receiver
+    // is active. A short debounce coalesces the several streams emitted by
+    // one player action into a single receiver queue replacement.
+    _queueSubscription?.cancel();
+    _loopModeSubscription?.cancel();
+    _shuffleModeSubscription?.cancel();
+    _queueSubscription = handler.queue.stream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+    _loopModeSubscription = handler.player.loopModeStream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+    _shuffleModeSubscription =
+        handler.player.shuffleModeEnabledStream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+    _shuffleIndicesSubscription =
+        handler.player.shuffleIndicesStream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+
     // Cast position streams are not guaranteed to emit at a steady cadence
     // on every receiver. Publish a regular snapshot to AudioService so the
     // phone's Now Playing UI, notification and lock-screen controls stay live.
     _remotePositionTimer = Timer.periodic(
       const Duration(milliseconds: 500),
       (_) {
-        if (!isConnected) return;
-        publishRemoteState(
-          GoogleCastRemoteMediaClient.instance.mediaStatus,
-        );
+        if (!isConnected) {
+          if (++_lostTicks == 6) unawaited(_returnToPhone(handler, play: false));
+          return;
+        }
+        _lostTicks = 0;
+        publishRemoteState(GoogleCastRemoteMediaClient.instance.mediaStatus);
       },
     );
     publishRemoteState(GoogleCastRemoteMediaClient.instance.mediaStatus);
   }
+  void _scheduleQueueModeSync(PulseAudioHandler handler) {
+    if (!isConnected || _activeVideoId != null) return;
+    _queueModeSyncTimer?.cancel();
+    _queueModeSyncTimer = Timer(const Duration(milliseconds: 250), () {
+      unawaited(_syncRemoteQueue(handler).catchError((_) {}));
+    });
+  }
+
+  Future<void> _syncRemoteQueue(PulseAudioHandler handler) async {
+    if (!isConnected || _activeVideoId != null) return;
+    final tracks = handler.queuedTracks;
+    if (tracks.isEmpty) {
+      await stopOnCast();
+      _tracksById.clear();
+      return;
+    }
+    final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
+        ?.mediaInformation?.contentId ?? _lastRemoteContentId;
+    final foundIndex = remoteId == null
+        ? -1
+        : tracks.indexWhere((track) => track.id == remoteId);
+    final index = foundIndex >= 0
+        ? foundIndex
+        : (handler.currentIndex ?? 0).clamp(0, tracks.length - 1).toInt();
+    final position = foundIndex >= 0 ? this.position : Duration.zero;
+    await castQueue(tracks, index, handler, startPosition: position);
+  }
+
   /// Starts or resumes playback on the currently connected receiver.
   Future<void> playOnCast(PulseAudioHandler handler) async {
     if (!isConnected) return;
-    final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
-        ?.mediaInformation?.contentId;
-    // A connected receiver may not have received a queue yet. In that case,
-    // Play should hand the phone's current queue to the receiver, not issue a
-    // play command against an empty Cast session.
-    if (_activeVideoId != null && remoteId == _activeVideoId) {
-      await GoogleCastRemoteMediaClient.instance.play();
-      handler.publishCastPlaybackState(playing: true, position: GoogleCastRemoteMediaClient.instance.playerPosition);
+    final status = GoogleCastRemoteMediaClient.instance.mediaStatus;
+    final remoteId = status?.mediaInformation?.contentId;
+    final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
+    // A stopped receiver needs media loaded again; Play alone cannot restart
+    // a Cast session whose player state has returned to IDLE.
+    if (_activeVideoId != null) {
+      final video = _videosById[_activeVideoId];
+      if (remoteId == _activeVideoId &&
+          status?.playerState != CastMediaPlayerState.idle) {
+        await GoogleCastRemoteMediaClient.instance.play();
+      } else if (video != null) {
+        await castVideo(video, handler, startPosition: remotePosition);
+        return;
+      }
+      handler.publishCastPlaybackState(
+        playing: true,
+        position: GoogleCastRemoteMediaClient.instance.playerPosition,
+      );
       return;
     }
-    if (_tracksById.isEmpty || remoteId == null) {
+    if (_tracksById.isEmpty || remoteId == null ||
+        status?.playerState == CastMediaPlayerState.idle) {
       final tracks = handler.queuedTracks;
-      final index = handler.currentIndex ?? 0;
+      final index = handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0;
       if (tracks.isNotEmpty && index >= 0 && index < tracks.length) {
         await castQueue(
           tracks, index, handler,
-          startPosition: handler.player.position,
+          startPosition: remoteId == null ? handler.player.position : remotePosition,
         );
       }
       return;
@@ -286,8 +437,26 @@ class PulseCastService {
   /// audio_service and in-app controls share the same routing behavior.
   Future<void> seekOnCast(Duration position) async {
     if (!isConnected) return;
+    _seekTarget = position;
+    _seekDeadline = DateTime.now().add(const Duration(seconds: 4));
+    final handler = _handler;
+    if (handler != null) {
+      handler.publishCastPlaybackState(
+        playing: handler.playbackState.value.playing,
+        position: position,
+      );
+    }
     await GoogleCastRemoteMediaClient.instance.seek(
       GoogleCastMediaSeekOption(position: position),
+    );
+  }
+
+  Future<void> stopOnCast() async {
+    if (!isConnected) return;
+    await GoogleCastRemoteMediaClient.instance.stop();
+    _handler?.publishCastPlaybackState(
+      playing: false,
+      position: GoogleCastRemoteMediaClient.instance.playerPosition,
     );
   }
 
@@ -315,9 +484,7 @@ class PulseCastService {
       await handler.seek(position);
       return;
     }
-    await GoogleCastRemoteMediaClient.instance.seek(
-      GoogleCastMediaSeekOption(position: position),
-    );
+    await seekOnCast(position);
   }
 
   Future<void> skipNext(PulseAudioHandler handler) async {
@@ -333,7 +500,7 @@ class PulseCastService {
       await handler.skipToPrevious();
       return;
     }
-    if (GoogleCastRemoteMediaClient.instance.playerPosition >
+    if (position >
         const Duration(seconds: 3)) {
       await seek(Duration.zero, handler);
     } else {
@@ -342,7 +509,7 @@ class PulseCastService {
   }
 
   Future<void> _ensureServer() async {
-    if (_server != null && _host != null) return;
+    // Refresh the active interface address when the phone changes Wi-Fi.
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
       includeLoopback: false,
@@ -362,6 +529,7 @@ class PulseCastService {
       throw StateError('Connect this phone and TV to the same Wi-Fi network.');
     }
     _host = addresses.first.address;
+    if (_server != null) return;
     _http = HttpClient()..connectionTimeout = const Duration(seconds: 20);
     _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     _server!.listen(_serveRequest, onError: (_) {});
@@ -374,6 +542,11 @@ class PulseCastService {
       final track = trackId == null ? null : _tracksById[trackId];
       final video = trackId == null ? null : _videosById[trackId];
       final handler = _handler;
+      if (request.uri.queryParameters['k'] != _token) {
+        response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
       if (request.uri.path == '/pulse-video' && video != null) {
         await _serveVideo(response, request, video);
         return;
@@ -430,34 +603,6 @@ class PulseCastService {
         await response.close();
         return;
       }
-      final length = await file.length();
-      var start = 0;
-      var end = length - 1;
-      if (range != null) {
-        final match = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
-        if (match == null) {
-          response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-          response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-          await response.close();
-          return;
-        }
-        if (match[1]!.isNotEmpty) start = int.parse(match[1]!);
-        if (match[2]!.isNotEmpty) end = int.parse(match[2]!);
-        if (start >= length || end < start) {
-          response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-          response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-          await response.close();
-          return;
-        }
-        end = end.clamp(0, length - 1);
-        response.statusCode = HttpStatus.partialContent;
-        response.headers.set(
-          HttpHeaders.contentRangeHeader,
-          'bytes $start-$end/$length',
-        );
-      }
-      response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-      response.headers.contentLength = end - start + 1;
       final ext = rawPath.toLowerCase();
       final localMime = ext.endsWith('.m4a') || ext.endsWith('.mp4')
           ? 'audio/mp4'
@@ -468,9 +613,7 @@ class PulseCastService {
                   : ext.endsWith('.wav')
                       ? 'audio/wav'
                       : 'audio/mpeg';
-      response.headers.contentType = ContentType.parse(localMime);
-      await response.addStream(file.openRead(start, end + 1));
-      await response.close();
+      await _sendFile(request, file, localMime);
     } catch (_) {
       try {
         response.statusCode = HttpStatus.badGateway;
@@ -499,38 +642,40 @@ class PulseCastService {
       await response.close();
       return;
     }
+    final lower = path.toLowerCase();
+    await _sendFile(
+      request,
+      file,
+      lower.endsWith('.webm')
+          ? 'video/webm'
+          : lower.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4',
+    );
+  }
+
+  Future<void> _sendFile(HttpRequest request, File file, String mime) async {
+    final response = request.response;
     final length = await file.length();
-    var start = 0;
-    var end = length - 1;
-    final range = request.headers.value(HttpHeaders.rangeHeader);
-    if (range != null) {
-      final match = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
-      if (match == null) {
-        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-        await response.close();
-        return;
-      }
-      if (match[1]!.isNotEmpty) start = int.parse(match[1]!);
-      if (match[2]!.isNotEmpty) end = int.parse(match[2]!);
-      if (start >= length || end < start) {
-        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
-        await response.close();
-        return;
-      }
-      end = end.clamp(0, length - 1);
+    final header = request.headers.value(HttpHeaders.rangeHeader);
+    final range = parseByteRange(header, length);
+    if (range == null) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+      await response.close();
+      return;
+    }
+    final (start, end) = range;
+    if (header != null) {
       response.statusCode = HttpStatus.partialContent;
       response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$length');
     }
     response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    response.headers.contentType = ContentType.parse(mime);
     response.headers.contentLength = end - start + 1;
-    final lower = path.toLowerCase();
-    response.headers.contentType = ContentType.parse(
-      lower.endsWith('.webm') ? 'video/webm' :
-      lower.endsWith('.mov') ? 'video/quicktime' : 'video/mp4',
-    );
-    await response.addStream(file.openRead(start, end + 1));
+    if (request.method != 'HEAD') {
+      await response.addStream(file.openRead(start, end + 1));
+    }
     await response.close();
   }
 
@@ -540,7 +685,7 @@ class PulseCastService {
     // the actual audio file (including downloaded M4A covr atoms).
     final bytes = await MediaCatalog().loadArtwork(
       track.artworkUri,
-      mediaUri: track.path,
+      mediaUri: track.downloadPath ?? track.path,
     );
     if (bytes != null && bytes.isNotEmpty) {
       final isPng = bytes.length > 8 && bytes[0] == 0x89 &&
@@ -597,40 +742,198 @@ class PulseCastService {
 
   Future<void> disconnect() async {
     final handler = _handler;
-    final wasVideo = _activeVideoId != null;
-    final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
-    final remoteContentId = GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId;
-    final wasConnected = isConnected;
-    await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-    if (wasConnected && handler != null && !wasVideo) {
-      final index = remoteContentId == null ? -1 : handler.queuedTracks.indexWhere((track) => track.id == remoteContentId);
-      if (index >= 0) {
-        await handler.player.seek(remotePosition, index: index);
-      } else {
-        await handler.seek(remotePosition);
-      }
-      await handler.play();
-    }
-    await _mediaStatusSubscription?.cancel();
-    _mediaStatusSubscription = null;
+    if (isConnected) _lastPosition = position;
     _remotePositionTimer?.cancel();
     _remotePositionTimer = null;
-    _tracksById.clear();
-    _activeVideoId = null;
-    _handler = null;
+    _disconnecting = true;
+    try {
+      await GoogleCastSessionManager.instance.endSessionAndStopCasting();
+      if (handler != null) await _returnToPhone(handler, play: true);
+    } finally {
+      _disconnecting = false;
+    }
+  }
+
+  Future<void> _returnToPhone(PulseAudioHandler handler, {required bool play}) async {
+    if (_recoveringSession) return;
+    _recoveringSession = true;
+    try {
+      final wasAudio = _activeVideoId == null && _tracksById.isNotEmpty;
+      final resumeAt = _lastPosition;
+      final index = _lastIndex ??
+          handler.playbackState.value.queueIndex ??
+          handler.currentIndex;
+      _remotePositionTimer?.cancel();
+      _remotePositionTimer = null;
+      await _mediaStatusSubscription?.cancel();
+      _mediaStatusSubscription = null;
+      await _queueSubscription?.cancel();
+      _queueSubscription = null;
+      await _loopModeSubscription?.cancel();
+      _loopModeSubscription = null;
+      await _shuffleModeSubscription?.cancel();
+      _shuffleModeSubscription = null;
+      await _shuffleIndicesSubscription?.cancel();
+      _shuffleIndicesSubscription = null;
+      _queueModeSyncTimer?.cancel();
+      _queueModeSyncTimer = null;
+      _tracksById.clear();
+      _videosById.clear();
+      _activeVideoId = null;
+      _handler = null;
+      _seekTarget = null;
+      _lastIndex = null;
+      _lostTicks = 0;
+      // The video screen resumes its own decoder from lastRemotePosition.
+      final tracks = handler.queuedTracks;
+      if (wasAudio && tracks.isNotEmpty) {
+        final safeIndex = (index ?? 0).clamp(0, tracks.length - 1).toInt();
+        await handler.restoreTracks(
+          tracks,
+          safeIndex,
+          initialPosition: resumeAt,
+          shuffleEnabled: handler.player.shuffleModeEnabled,
+          loopMode: handler.player.loopMode,
+        );
+        if (play) await handler.play();
+      }
+      _lastRemoteContentId = null;
+      _lastRemotePosition = Duration.zero;
+    } finally {
+      _recoveringSession = false;
+    }
+  }
+
+  Future<void> _recoverAfterSessionEnd() async {
+    if (_recoveringSession || _disconnecting || isConnected) return;
+    _recoveringSession = true;
+    final handler = _handler;
+    final wasVideo = _activeVideoId != null;
+    final tracks = handler?.queuedTracks ?? const <Track>[];
+    final remotePosition = _lastRemotePosition;
+    final remoteContentId = _lastRemoteContentId;
+    try {
+      await _mediaStatusSubscription?.cancel();
+      _mediaStatusSubscription = null;
+      await _queueSubscription?.cancel();
+      _queueSubscription = null;
+      await _loopModeSubscription?.cancel();
+      _loopModeSubscription = null;
+      await _shuffleModeSubscription?.cancel();
+      _shuffleModeSubscription = null;
+      _queueModeSyncTimer?.cancel();
+      _queueModeSyncTimer = null;
+      _remotePositionTimer?.cancel();
+      _remotePositionTimer = null;
+      if (!wasVideo && handler != null && tracks.isNotEmpty) {
+        final foundIndex = remoteContentId == null
+            ? -1
+            : tracks.indexWhere((track) => track.id == remoteContentId);
+        final index = foundIndex >= 0
+            ? foundIndex
+            : (handler.playbackState.value.queueIndex ?? handler.currentIndex ?? 0)
+                .clamp(0, tracks.length - 1)
+                .toInt();
+        await handler.restoreTracks(
+          tracks,
+          index,
+          initialPosition: remotePosition,
+          shuffleEnabled: handler.player.shuffleModeEnabled,
+          loopMode: handler.player.loopMode,
+        );
+        await handler.play();
+      }
+      _tracksById.clear();
+      _videosById.clear();
+      _activeVideoId = null;
+      _handler = null;
+      _lastRemoteContentId = null;
+    } finally {
+      _recoveringSession = false;
+    }
   }
 
   Future<void> dispose() async {
     await _mediaStatusSubscription?.cancel();
     _mediaStatusSubscription = null;
+    await _queueSubscription?.cancel();
+    _queueSubscription = null;
+    await _loopModeSubscription?.cancel();
+    _loopModeSubscription = null;
+    await _shuffleModeSubscription?.cancel();
+    _shuffleModeSubscription = null;
+    await _shuffleIndicesSubscription?.cancel();
+    _shuffleIndicesSubscription = null;
+    await _sessionSubscription?.cancel();
+    _sessionSubscription = null;
     _remotePositionTimer?.cancel();
     _remotePositionTimer = null;
+    _queueModeSyncTimer?.cancel();
+    _queueModeSyncTimer = null;
     await _server?.close(force: true);
     _server = null;
     _http?.close(force: true);
     _http = null;
     _host = null;
     _tracksById.clear();
+    _videosById.clear();
     _preparedFiles.clear();
+    _handler = null;
+    _activeVideoId = null;
   }
+}
+
+/// Returns original queue indices in the order to send to Cast.
+/// When shuffle is active, the currently selected item is rotated to the
+/// front and every valid local index appears exactly once.
+List<int> buildCastQueueOrder(
+  int trackCount,
+  int currentIndex, {
+  required bool shuffleEnabled,
+  List<int> shuffleIndices = const [],
+}) {
+  if (trackCount <= 0 || currentIndex < 0 || currentIndex >= trackCount) {
+    throw ArgumentError('A valid queue length and current index are required.');
+  }
+  if (!shuffleEnabled) {
+    return List<int>.generate(trackCount, (index) => index);
+  }
+  final order = <int>[];
+  for (final index in shuffleIndices) {
+    if (index >= 0 && index < trackCount && !order.contains(index)) {
+      order.add(index);
+    }
+  }
+  for (var index = 0; index < trackCount; index++) {
+    if (!order.contains(index)) order.add(index);
+  }
+  final pivot = order.indexOf(currentIndex);
+  return <int>[...order.skip(pivot), ...order.take(pivot)];
+}
+
+/// Inclusive byte bounds for one HTTP Range header, or null when invalid.
+(int, int)? parseByteRange(String? header, int length) {
+  if (length <= 0) return null;
+  if (header == null) return (0, length - 1);
+  final value = header.trim();
+  if (!value.startsWith('bytes=')) return null;
+  final spec = value.substring(6);
+  final dash = spec.indexOf('-');
+  if (dash < 0 || spec.indexOf('-', dash + 1) >= 0) return null;
+  final fromText = spec.substring(0, dash);
+  final toText = spec.substring(dash + 1);
+  if (fromText.isEmpty) {
+    final suffix = int.tryParse(toText);
+    if (suffix == null || suffix <= 0) return null;
+    return (suffix >= length ? 0 : length - suffix, length - 1);
+  }
+  final start = int.tryParse(fromText);
+  final requestedEnd = toText.isEmpty ? null : int.tryParse(toText);
+  if (start == null || start >= length ||
+      (toText.isNotEmpty && (requestedEnd == null || requestedEnd < start))) {
+    return null;
+  }
+  return (start, requestedEnd == null || requestedEnd >= length
+      ? length - 1
+      : requestedEnd);
 }
