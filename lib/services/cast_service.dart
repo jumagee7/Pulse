@@ -77,8 +77,7 @@ class PulseCastService {
     GoogleCastContext.instance.setSharedInstanceWithOptions(
       GoogleCastOptionsAndroid(
         appId: GoogleCastDiscoveryCriteria.kDefaultApplicationId,
-        // Audio should continue on the receiver when Pulse is backgrounded.
-        suspendSessionsWhenBackgrounded: false,
+        // Keep receiver playback alive if Pulse is terminated normally.
         stopCastingOnAppTerminated: false,
       ),
     );
