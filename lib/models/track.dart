@@ -45,6 +45,7 @@ class Track {
     title: title,
     artist: artist,
     album: isYoutube ? 'YouTube' : 'Pulse Library',
+    isPlayable: true,
     // Always provide Android's media notification with a valid artwork URI.
     // The native drawable is a dark Pulse-branded fallback, not a white
     // empty-artwork placeholder. Real track artwork takes precedence.
