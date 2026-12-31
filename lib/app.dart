@@ -1127,6 +1127,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
                                 queue.isEmpty ? [selectedTrack] : queue,
                                 queue.isEmpty ? 0 : (queueIndex < 0 ? 0 : queueIndex),
                                 widget.handler,
+                                // Handoff from the phone at its current
+                                // position instead of restarting the song.
+                                startPosition: widget.handler.player.position,
                               );
                               if (sheetContext.mounted) Navigator.pop(sheetContext);
                               if (mounted) _showMessage('Casting to ${device.friendlyName}.');
