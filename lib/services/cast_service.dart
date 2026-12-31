@@ -211,7 +211,7 @@ class PulseCastService {
                       : ext.endsWith('.wav')
                           ? 'audio/wav'
                           : 'audio/mpeg';
-      final artwork = Uri.tryParse(track.artworkUri ?? '');
+      final artwork = Uri.tryParse(track.displayArtworkUri ?? '');
       final remoteArtwork = artwork != null &&
           (artwork.scheme == 'https' || artwork.scheme == 'http');
       // Local tracks may have their only cover embedded in the audio file.
@@ -679,7 +679,7 @@ class PulseCastService {
     // the actual audio file (including downloaded M4A covr atoms).
     final bytes = await MediaCatalog().loadArtwork(
       track.artworkUri,
-      mediaUri: track.path,
+      mediaUri: track.downloadPath ?? track.path,
     );
     if (bytes != null && bytes.isNotEmpty) {
       final isPng = bytes.length > 8 && bytes[0] == 0x89 &&
