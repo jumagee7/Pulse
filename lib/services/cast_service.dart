@@ -848,17 +848,28 @@ class PulseCastService {
   Future<void> dispose() async {
     await _mediaStatusSubscription?.cancel();
     _mediaStatusSubscription = null;
+    await _queueSubscription?.cancel();
+    _queueSubscription = null;
+    await _loopModeSubscription?.cancel();
+    _loopModeSubscription = null;
+    await _shuffleModeSubscription?.cancel();
+    _shuffleModeSubscription = null;
     await _sessionSubscription?.cancel();
     _sessionSubscription = null;
     _remotePositionTimer?.cancel();
     _remotePositionTimer = null;
+    _queueModeSyncTimer?.cancel();
+    _queueModeSyncTimer = null;
     await _server?.close(force: true);
     _server = null;
     _http?.close(force: true);
     _http = null;
     _host = null;
     _tracksById.clear();
+    _videosById.clear();
     _preparedFiles.clear();
+    _handler = null;
+    _activeVideoId = null;
   }
 }
 
