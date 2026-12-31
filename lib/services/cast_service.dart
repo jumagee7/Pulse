@@ -46,7 +46,11 @@ class PulseCastService {
 
   Future<void> castVideo(VideoTrack video, PulseAudioHandler handler) async {
     if (!isConnected) throw StateError('Connect to a Cast device first.');
+    // Invalidate audio queue preparation still in flight. A late audio
+    // request must never replace a video selected afterwards.
+    ++_queueLoadGeneration;
     _handler = handler;
+    await handler.player.pause();
     _activeVideoId = video.id;
     _tracksById.clear();
     await _ensureServer();
@@ -596,28 +600,41 @@ class PulseCastService {
   }
 
   Future<void> disconnect() async {
+    // Invalidate in-flight queue preparation before ending the session.
+    ++_queueLoadGeneration;
     final handler = _handler;
     final wasVideo = _activeVideoId != null;
     final remotePosition = GoogleCastRemoteMediaClient.instance.playerPosition;
-    final remoteContentId = GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId;
+    final remoteContentId =
+        GoogleCastRemoteMediaClient.instance.mediaStatus?.mediaInformation?.contentId;
     final wasConnected = isConnected;
-    await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-    if (wasConnected && handler != null && !wasVideo) {
-      final index = remoteContentId == null ? -1 : handler.queuedTracks.indexWhere((track) => track.id == remoteContentId);
-      if (index >= 0) {
-        await handler.player.seek(remotePosition, index: index);
-      } else {
-        await handler.seek(remotePosition);
+    try {
+      if (wasConnected) {
+        await GoogleCastSessionManager.instance.endSessionAndStopCasting();
       }
-      await handler.play();
+      // Resume locally at the receiver's actual item and position. Video
+      // sessions do not own the audio queue, so they are not handed back.
+      if (wasConnected && handler != null && !wasVideo) {
+        final index = remoteContentId == null
+            ? -1
+            : handler.queuedTracks.indexWhere((track) => track.id == remoteContentId);
+        if (index >= 0) {
+          await handler.player.seek(remotePosition, index: index);
+        } else if (handler.mediaItem.value != null) {
+          await handler.player.seek(remotePosition);
+        }
+        await handler.player.play();
+      }
+    } finally {
+      await _mediaStatusSubscription?.cancel();
+      _mediaStatusSubscription = null;
+      _remotePositionTimer?.cancel();
+      _remotePositionTimer = null;
+      _tracksById.clear();
+      _videosById.clear();
+      _activeVideoId = null;
+      _handler = null;
     }
-    await _mediaStatusSubscription?.cancel();
-    _mediaStatusSubscription = null;
-    _remotePositionTimer?.cancel();
-    _remotePositionTimer = null;
-    _tracksById.clear();
-    _activeVideoId = null;
-    _handler = null;
   }
 
   Future<void> dispose() async {
