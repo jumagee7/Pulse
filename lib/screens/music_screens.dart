@@ -1021,6 +1021,10 @@ class NowPlayingScreen extends StatelessWidget {
               break;
             }
           }
+          // Online tracks may not exist in the scanned local library.
+          // Their MediaItem ID is still a stable key for the favorites store.
+          final favoriteId = track?.id ?? item.id;
+          final isFavorite = favorites.contains(favoriteId);
           final duration =
               item.duration ?? handler.player.duration ?? Duration.zero;
           return StreamBuilder<PlaybackState>(
@@ -1121,21 +1125,15 @@ class NowPlayingScreen extends StatelessWidget {
                               ),
                             ),
                             IconButton(
-                              tooltip: track == null
-                                  ? 'Like song'
-                                  : favorites.contains(track.id)
+                              tooltip: isFavorite
                                   ? 'Remove from Liked Songs'
-                                  : 'Like song',
-                              onPressed: () => onFavorite(item.id),
+                                  : 'Add to Liked Songs',
+                              onPressed: () => onFavorite(favoriteId),
                               icon: Icon(
-                                track != null && favorites.contains(track.id)
+                                isFavorite
                                     ? Icons.favorite
                                     : Icons.favorite_border,
-                                color:
-                                    track != null &&
-                                        favorites.contains(track.id)
-                                    ? pulseRed
-                                    : pulseMuted,
+                                color: isFavorite ? pulseRed : pulseMuted,
                                 size: 27,
                               ),
                             ),
