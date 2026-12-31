@@ -31,6 +31,7 @@ class PulseCastService {
   StreamSubscription<dynamic>? _queueSubscription;
   StreamSubscription<dynamic>? _loopModeSubscription;
   StreamSubscription<dynamic>? _shuffleModeSubscription;
+  StreamSubscription<dynamic>? _shuffleIndicesSubscription;
   Timer? _remotePositionTimer;
   Timer? _queueModeSyncTimer;
   Duration _lastRemotePosition = Duration.zero;
@@ -330,6 +331,10 @@ class PulseCastService {
     );
     _shuffleModeSubscription =
         handler.player.shuffleModeEnabledStream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+    _shuffleIndicesSubscription =
+        handler.player.shuffleIndicesStream.skip(1).listen(
       (_) => _scheduleQueueModeSync(handler),
     );
 
@@ -769,6 +774,8 @@ class PulseCastService {
       _loopModeSubscription = null;
       await _shuffleModeSubscription?.cancel();
       _shuffleModeSubscription = null;
+      await _shuffleIndicesSubscription?.cancel();
+      _shuffleIndicesSubscription = null;
       _queueModeSyncTimer?.cancel();
       _queueModeSyncTimer = null;
       _tracksById.clear();
@@ -856,6 +863,8 @@ class PulseCastService {
     _loopModeSubscription = null;
     await _shuffleModeSubscription?.cancel();
     _shuffleModeSubscription = null;
+    await _shuffleIndicesSubscription?.cancel();
+    _shuffleIndicesSubscription = null;
     await _sessionSubscription?.cancel();
     _sessionSubscription = null;
     _remotePositionTimer?.cancel();
