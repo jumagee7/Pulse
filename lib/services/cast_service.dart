@@ -28,7 +28,11 @@ class PulseCastService {
   PulseAudioHandler? _handler;
   StreamSubscription<dynamic>? _mediaStatusSubscription;
   StreamSubscription<dynamic>? _sessionSubscription;
+  StreamSubscription<dynamic>? _queueSubscription;
+  StreamSubscription<dynamic>? _loopModeSubscription;
+  StreamSubscription<dynamic>? _shuffleModeSubscription;
   Timer? _remotePositionTimer;
+  Timer? _queueModeSyncTimer;
   Duration _lastRemotePosition = Duration.zero;
   String? _lastRemoteContentId;
   bool _disconnecting = false;
@@ -318,6 +322,23 @@ class PulseCastService {
       publishRemoteState,
     );
 
+    // Mirror queue edits and local repeat/shuffle changes while the receiver
+    // is active. A short debounce coalesces the several streams emitted by
+    // one player action into a single receiver queue replacement.
+    _queueSubscription?.cancel();
+    _loopModeSubscription?.cancel();
+    _shuffleModeSubscription?.cancel();
+    _queueSubscription = handler.queue.stream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+    _loopModeSubscription = handler.player.loopModeStream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+    _shuffleModeSubscription =
+        handler.player.shuffleModeEnabledStream.skip(1).listen(
+      (_) => _scheduleQueueModeSync(handler),
+    );
+
     // Cast position streams are not guaranteed to emit at a steady cadence
     // on every receiver. Publish a regular snapshot to AudioService so the
     // phone's Now Playing UI, notification and lock-screen controls stay live.
@@ -334,6 +355,34 @@ class PulseCastService {
     );
     publishRemoteState(GoogleCastRemoteMediaClient.instance.mediaStatus);
   }
+  void _scheduleQueueModeSync(PulseAudioHandler handler) {
+    if (!isConnected || _activeVideoId != null) return;
+    _queueModeSyncTimer?.cancel();
+    _queueModeSyncTimer = Timer(const Duration(milliseconds: 250), () {
+      unawaited(_syncRemoteQueue(handler).catchError((_) {}));
+    });
+  }
+
+  Future<void> _syncRemoteQueue(PulseAudioHandler handler) async {
+    if (!isConnected || _activeVideoId != null) return;
+    final tracks = handler.queuedTracks;
+    if (tracks.isEmpty) {
+      await stopOnCast();
+      _tracksById.clear();
+      return;
+    }
+    final remoteId = GoogleCastRemoteMediaClient.instance.mediaStatus
+        ?.mediaInformation?.contentId ?? _lastRemoteContentId;
+    final foundIndex = remoteId == null
+        ? -1
+        : tracks.indexWhere((track) => track.id == remoteId);
+    final index = foundIndex >= 0
+        ? foundIndex
+        : (handler.currentIndex ?? 0).clamp(0, tracks.length - 1).toInt();
+    final position = foundIndex >= 0 ? this.position : Duration.zero;
+    await castQueue(tracks, index, handler, startPosition: position);
+  }
+
   /// Starts or resumes playback on the currently connected receiver.
   Future<void> playOnCast(PulseAudioHandler handler) async {
     if (!isConnected) return;
@@ -720,6 +769,14 @@ class PulseCastService {
       _remotePositionTimer = null;
       await _mediaStatusSubscription?.cancel();
       _mediaStatusSubscription = null;
+      await _queueSubscription?.cancel();
+      _queueSubscription = null;
+      await _loopModeSubscription?.cancel();
+      _loopModeSubscription = null;
+      await _shuffleModeSubscription?.cancel();
+      _shuffleModeSubscription = null;
+      _queueModeSyncTimer?.cancel();
+      _queueModeSyncTimer = null;
       _tracksById.clear();
       _videosById.clear();
       _activeVideoId = null;
@@ -758,6 +815,14 @@ class PulseCastService {
     try {
       await _mediaStatusSubscription?.cancel();
       _mediaStatusSubscription = null;
+      await _queueSubscription?.cancel();
+      _queueSubscription = null;
+      await _loopModeSubscription?.cancel();
+      _loopModeSubscription = null;
+      await _shuffleModeSubscription?.cancel();
+      _shuffleModeSubscription = null;
+      _queueModeSyncTimer?.cancel();
+      _queueModeSyncTimer = null;
       _remotePositionTimer?.cancel();
       _remotePositionTimer = null;
       if (!wasVideo && handler != null && tracks.isNotEmpty) {
