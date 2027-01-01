@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
@@ -258,18 +259,9 @@ class PulseMusicWidget : AppWidgetProvider() {
             // Use Android's native media-button receiver for the three
             // transport controls. This is the most reliable path when the
             // playback service is already alive or must be started from cold.
-            setMediaButtonIntent(
-                context, views, R.id.widget_previous, widgetId,
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-            )
-            setMediaButtonIntent(
-                context, views, R.id.widget_play, widgetId,
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-            )
-            setMediaButtonIntent(
-                context, views, R.id.widget_next, widgetId,
-                KeyEvent.KEYCODE_MEDIA_NEXT,
-            )
+            setControlIntent(context, views, R.id.widget_previous, widgetId, CONTROL_PREVIOUS)
+            setControlIntent(context, views, R.id.widget_play, widgetId, CONTROL_PLAY_PAUSE)
+            setControlIntent(context, views, R.id.widget_next, widgetId, CONTROL_NEXT)
             if (isExpanded) {
                 setControlIntent(context, views, R.id.widget_shuffle, widgetId, CONTROL_SHUFFLE)
                 setControlIntent(context, views, R.id.widget_repeat, widgetId, CONTROL_REPEAT)
@@ -479,9 +471,11 @@ class PulseMusicWidget : AppWidgetProvider() {
                                 val isActive = state == PlaybackStateCompat.STATE_PLAYING ||
                                     state == PlaybackStateCompat.STATE_BUFFERING
                                 if (isActive) {
-                                    // Keep the widget synchronized while the
-                                    // service is playing, even with no Activity.
-                                    connectionHandler.postDelayed(this, 15000L)
+                                    // Refresh the native RemoteViews independently
+                                    // of the Flutter Activity. Media-session position
+                                    // is extrapolated from its last update timestamp.
+                                    updateWidgetFromController(context, controller)
+                                    connectionHandler.postDelayed(this, 1000L)
                                 } else {
                                     try {
                                         controller.unregisterCallback(sessionCallback)
@@ -619,7 +613,20 @@ class PulseMusicWidget : AppWidgetProvider() {
                     state.state == PlaybackStateCompat.STATE_PLAYING ||
                         state.state == PlaybackStateCompat.STATE_BUFFERING,
                 )
-                editor.putLong("position", state.position.coerceAtLeast(0L))
+                val elapsedSinceUpdate = (SystemClock.elapsedRealtime() -
+                    state.lastPositionUpdateTime).coerceAtLeast(0L)
+                val estimatedPosition = if (state.state == PlaybackStateCompat.STATE_PLAYING) {
+                    state.position + (elapsedSinceUpdate * state.playbackSpeed).toLong()
+                } else {
+                    state.position
+                }
+                val duration = metadata?.getLong(MediaMetadataCompat.METADATA_KEY_DURATION) ?: 0L
+                editor.putLong(
+                    "position",
+                    estimatedPosition.coerceAtLeast(0L).let {
+                        if (duration > 0L) it.coerceAtMost(duration) else it
+                    },
+                )
             }
             editor.apply()
             val manager = AppWidgetManager.getInstance(context)
