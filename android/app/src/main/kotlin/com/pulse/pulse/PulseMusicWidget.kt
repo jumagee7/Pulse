@@ -620,27 +620,6 @@ class PulseMusicWidget : AppWidgetProvider() {
                         state.state == PlaybackStateCompat.STATE_BUFFERING,
                 )
                 editor.putLong("position", state.position.coerceAtLeast(0L))
-                if (state.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_NONE ||
-                    state.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_ALL
-                ) {
-                    editor.putBoolean(
-                        "shuffle",
-                        state.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_ALL,
-                    )
-                }
-                if (state.repeatMode == PlaybackStateCompat.REPEAT_MODE_NONE ||
-                    state.repeatMode == PlaybackStateCompat.REPEAT_MODE_ONE ||
-                    state.repeatMode == PlaybackStateCompat.REPEAT_MODE_ALL
-                ) {
-                    editor.putInt(
-                        "repeat",
-                        when (state.repeatMode) {
-                            PlaybackStateCompat.REPEAT_MODE_ONE -> 1
-                            PlaybackStateCompat.REPEAT_MODE_ALL -> 2
-                            else -> 0
-                        },
-                    )
-                }
             }
             editor.apply()
             val manager = AppWidgetManager.getInstance(context)
