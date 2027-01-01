@@ -488,6 +488,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
             'Pulse could not read saved library, playback, or video progress data: ${error.message}';
       });
     } catch (error, stackTrace) {
+      _logDiagnosticEvent('startup library scan failed: $error\\n$stackTrace');
       debugPrint('Pulse startup scan failed: $error\\n$stackTrace');
       if (!mounted) return;
       setState(() {
