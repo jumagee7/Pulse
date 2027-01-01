@@ -111,12 +111,18 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _widgetArtworkNeedsUpdate = true;
   int _lastIndexedDownloadCount = -1;
   final List<String> _diagnosticsEvents = [];
+  static const _diagnosticsStorageKey = 'pulse_diagnostics_events_v2';
+  late Future<void> _diagnosticsReady;
+  Future<void> _diagnosticsWriteQueue = Future<void>.value();
   void Function(FlutterErrorDetails)? _previousFlutterErrorHandler;
   bool Function(Object, StackTrace)? _previousPlatformErrorHandler;
 
   @override
   void initState() {
     super.initState();
+    // Restore the previous process' diagnostics before startup work begins.
+    _diagnosticsReady = _restoreDiagnosticEvents();
+    unawaited(_diagnosticsReady);
     WidgetsBinding.instance.addObserver(this);
     _previousFlutterErrorHandler = FlutterError.onError;
     FlutterError.onError = (details) {
@@ -1720,9 +1726,49 @@ class _PulseAppShellState extends State<_PulseAppShell>
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _restoreDiagnosticEvents() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final previous = preferences.getStringList(_diagnosticsStorageKey) ??
+          preferences.getStringList('pulse_diagnostics_events_v1') ??
+          <String>[];
+      // Keep anything logged during this launch while the async restore ran.
+      final currentLaunch = List<String>.of(_diagnosticsEvents);
+      _diagnosticsEvents
+        ..clear()
+        ..addAll(previous)
+        ..addAll(currentLaunch);
+      while (_diagnosticsEvents.length > 60) {
+        _diagnosticsEvents.removeAt(0);
+      }
+      _logDiagnosticEvent(
+        'App launch: restored ${previous.length} diagnostic event(s) from the previous launch.',
+      );
+    } catch (error, stackTrace) {
+      _diagnosticsEvents.add(
+        '${DateTime.now().toIso8601String()} Diagnostics restore failed: $error\\n$stackTrace',
+      );
+    }
+  }
+
   void _logDiagnosticEvent(String message) {
     _diagnosticsEvents.add('${DateTime.now().toIso8601String()} $message');
-    if (_diagnosticsEvents.length > 60) _diagnosticsEvents.removeAt(0);
+    while (_diagnosticsEvents.length > 60) {
+      _diagnosticsEvents.removeAt(0);
+    }
+    // Serialize writes so rapid errors cannot overwrite a newer snapshot.
+    _diagnosticsWriteQueue = _diagnosticsWriteQueue.then((_) async {
+      try {
+        await _diagnosticsReady;
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setStringList(
+          _diagnosticsStorageKey,
+          List<String>.of(_diagnosticsEvents),
+        );
+      } catch (error) {
+        debugPrint('Pulse could not persist diagnostics: $error');
+      }
+    });
   }
 
   Future<void> _consumeIncomingAudioIntent() async {
@@ -1775,6 +1821,15 @@ class _PulseAppShellState extends State<_PulseAppShell>
 
   Future<void> _clearDiagnostics() async {
     _diagnosticsEvents.clear();
+    _diagnosticsWriteQueue = _diagnosticsWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.remove(_diagnosticsStorageKey);
+        await preferences.remove('pulse_diagnostics_events_v1');
+      } catch (error) {
+        debugPrint('Pulse could not clear persisted diagnostics: $error');
+      }
+    });
     DownloadStore.clearDiagnostics();
     widget.handler.clearDiagnostics();
     widget.handler.youtube.clearDiagnostics();
