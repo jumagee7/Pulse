@@ -23,6 +23,25 @@ import kotlin.math.roundToInt
 import java.util.concurrent.Executors
 
 class MainActivity : AudioServiceActivity() {
+    private var pendingIncomingAudioIntent: Intent? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        pendingIncomingAudioIntent = intent?.takeIf(::isSupportedAudioIntent)
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingIncomingAudioIntent = intent.takeIf(::isSupportedAudioIntent)
+    }
+
+    private fun isSupportedAudioIntent(intent: Intent): Boolean =
+        intent.action == Intent.ACTION_VIEW &&
+            intent.data != null &&
+            (intent.type?.startsWith("audio/") == true ||
+                contentResolver.getType(intent.data!!)?.startsWith("audio/") == true)
+
     private var pendingDeleteResult: MethodChannel.Result? = null
     private var pendingDeleteRetryUri: Uri? = null
     private var pendingSystemSoundResult: MethodChannel.Result? = null
@@ -37,6 +56,50 @@ class MainActivity : AudioServiceActivity() {
                 try {
                     when (call.method) {
                         "androidSdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
+                        "consumeIncomingAudioIntent" -> {
+                            val incoming = pendingIncomingAudioIntent
+                            pendingIncomingAudioIntent = null
+                            if (incoming == null) {
+                                result.success(null)
+                            } else {
+                                val uri = incoming.data
+                                if (uri == null) {
+                                    result.success(null)
+                                } else {
+                                    val mimeType = incoming.type
+                                        ?: contentResolver.getType(uri)
+                                        ?: "audio/*"
+                                    var displayName = uri.lastPathSegment ?: "Audio file"
+                                    try {
+                                        contentResolver.query(
+                                            uri,
+                                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                            null,
+                                            null,
+                                            null,
+                                        )?.use { cursor ->
+                                            if (cursor.moveToFirst()) {
+                                                val index = cursor.getColumnIndex(
+                                                    android.provider.OpenableColumns.DISPLAY_NAME,
+                                                )
+                                                if (index >= 0) {
+                                                    displayName = cursor.getString(index) ?: displayName
+                                                }
+                                            }
+                                        }
+                                    } catch (_: Exception) {
+                                        // The URI title is best-effort; playback uses the granted URI.
+                                    }
+                                    result.success(
+                                        mapOf(
+                                            "uri" to uri.toString(),
+                                            "mimeType" to mimeType,
+                                            "title" to displayName.substringBeforeLast('.'),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                         "publishAudio" -> {
                             val sourcePath = call.argument<String>("sourcePath")
                                 ?: error("A source audio path is required.")
