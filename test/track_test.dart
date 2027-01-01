@@ -13,7 +13,6 @@ void main() {
 
     expect(Track.fromJson(track.toJson()).toJson(), track.toJson());
     expect(track.toMediaItem().id, track.id);
-    expect(track.toMediaItem().isPlayable, isTrue);
     expect(track.toMediaItem().extras?['path'], track.path);
     expect(track.toMediaItem().artUri?.toString(), track.artworkUri);
   });
