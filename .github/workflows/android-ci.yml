@@ -37,6 +37,30 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Patch video_thumbnail Android Gradle configuration
+        shell: bash
+        run: |
+          PLUGIN_GRADLE="$(find "$HOME/.pub-cache" -path '*/video_thumbnail-0.5.6/android/build.gradle' -print -quit)"
+          test -n "$PLUGIN_GRADLE" || { echo "::error::video_thumbnail 0.5.6 Gradle file not found"; exit 1; }
+          cat > "$PLUGIN_GRADLE" <<'EOF'
+          apply plugin: 'com.android.library'
+
+          android {
+              namespace 'xyz.justsoft.video_thumbnail'
+              compileSdkVersion 35
+
+              defaultConfig {
+                  minSdkVersion 21
+                  testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+              }
+
+              lint {
+                  disable 'InvalidPackage'
+              }
+          }
+          EOF
+          echo "Patched $PLUGIN_GRADLE for the app's AGP 9 toolchain."
+
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
