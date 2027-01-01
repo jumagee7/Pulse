@@ -84,6 +84,19 @@ class MediaCatalog {
         .toList();
   }
 
+  Future<Uint8List?> loadVideoThumbnail(
+    String mediaUri, {
+    int maxWidth = 360,
+  }) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return Future.value(null);
+    }
+    return _channel.invokeMethod<Uint8List>('loadVideoThumbnail', {
+      'uri': mediaUri,
+      'maxWidth': maxWidth,
+    }).catchError((_) => null);
+  }
+
   Future<Uint8List?> loadArtwork(
     String? uri, {
     String? mediaUri,
