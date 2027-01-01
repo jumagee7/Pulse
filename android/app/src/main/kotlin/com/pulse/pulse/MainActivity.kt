@@ -74,6 +74,25 @@ class MainActivity : AudioServiceActivity() {
                         }
                         "scanAudio" -> result.success(MediaCatalog.scanAudio(this))
                         "scanVideos" -> result.success(MediaCatalog.scanVideos(this))
+                        "loadVideoThumbnail" -> {
+                            val rawUri = call.argument<String>("uri")
+                                ?: error("A video media URI is required.")
+                            val maxWidth = call.argument<Int>("maxWidth") ?: 360
+                            artworkExecutor.execute {
+                                try {
+                                    val thumbnail = MediaCatalog.loadVideoThumbnail(
+                                        this,
+                                        rawUri,
+                                        maxWidth.coerceIn(120, 1080),
+                                    )
+                                    runOnUiThread { result.success(thumbnail) }
+                                } catch (error: Exception) {
+                                    runOnUiThread {
+                                        result.error("VIDEO_THUMBNAIL_FAILED", error.message, null)
+                                    }
+                                }
+                            }
+                        }
                         "loadArtwork" -> {
                             val uri = call.argument<String>("uri")
                             val mediaUri = call.argument<String>("mediaUri")
