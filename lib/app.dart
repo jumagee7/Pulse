@@ -1820,19 +1820,23 @@ class _PulseAppShellState extends State<_PulseAppShell>
   }
 
   Future<void> _clearDiagnostics() async {
+    // Finish restoration and all queued writes first; otherwise a delayed
+    // startup write could repopulate events immediately after the user clears.
+    await _diagnosticsReady;
+    await _diagnosticsWriteQueue;
     _diagnosticsEvents.clear();
-    _diagnosticsWriteQueue = _diagnosticsWriteQueue.then((_) async {
-      try {
-        final preferences = await SharedPreferences.getInstance();
-        await preferences.remove(_diagnosticsStorageKey);
-        await preferences.remove('pulse_diagnostics_events_v1');
-      } catch (error) {
-        debugPrint('Pulse could not clear persisted diagnostics: $error');
-      }
-    });
     DownloadStore.clearDiagnostics();
     widget.handler.clearDiagnostics();
     widget.handler.youtube.clearDiagnostics();
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.remove(_diagnosticsStorageKey);
+      await preferences.remove('pulse_diagnostics_events_v1');
+      // Persist an explicit empty snapshot so no stale launch can be restored.
+      await preferences.setStringList(_diagnosticsStorageKey, <String>[]);
+    } catch (error) {
+      debugPrint('Pulse could not clear persisted diagnostics: $error');
+    }
   }
 
   Future<String> _buildDiagnostics() async {
