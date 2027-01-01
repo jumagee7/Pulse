@@ -29,7 +29,7 @@ class PulseAudioHandler extends BaseAudioHandler
     _player.playbackEventStream.listen(
       _broadcastState,
       onError: (Object error, StackTrace stackTrace) {
-        _logDiagnostic('playback error: $error');
+        _logDiagnostic('playback error: $error', stackTrace);
         playbackState.add(
           playbackState.value.copyWith(
             processingState: AudioProcessingState.error,
@@ -98,8 +98,9 @@ class PulseAudioHandler extends BaseAudioHandler
 
   void clearDiagnostics() => _diagnostics.clear();
 
-  void _logDiagnostic(String message) {
-    _diagnostics.add('${DateTime.now().toIso8601String()} $message');
+  void _logDiagnostic(String message, [StackTrace? stackTrace]) {
+    final details = stackTrace == null ? message : '$message\n$stackTrace';
+    _diagnostics.add('${DateTime.now().toIso8601String()} $details');
     if (_diagnostics.length > 40) _diagnostics.removeAt(0);
   }
 
@@ -196,13 +197,21 @@ class PulseAudioHandler extends BaseAudioHandler
       );
       return;
     }
-    await _player.setAudioSources(
-      _tracks.map(_audioSourceFor).toList(),
-      initialIndex: initialIndex,
-    );
-    await publishTrackMetadata(_tracks[initialIndex]);
-    await _persistPlaybackSession();
-    await _player.play();
+    try {
+      await _player.setAudioSources(
+        _tracks.map(_audioSourceFor).toList(),
+        initialIndex: initialIndex,
+      );
+      await publishTrackMetadata(_tracks[initialIndex]);
+      await _persistPlaybackSession();
+      await _player.play();
+    } catch (error, stackTrace) {
+      _logDiagnostic(
+        'playTracks failed for ${_tracks[initialIndex].path}: $error',
+        stackTrace,
+      );
+      rethrow;
+    }
   }
 
   Future<void> restoreTracks(
