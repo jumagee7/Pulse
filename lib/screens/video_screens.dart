@@ -5,10 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:video_player/video_player.dart' hide VideoTrack;
-import 'package:video_thumbnail/video_thumbnail.dart';
 
 import '../models/track.dart';
 import '../services/library_store.dart';
+import '../services/media_catalog.dart';
 import '../services/music_handler.dart';
 import '../services/cast_service.dart';
 import '../widgets/pulse_widgets.dart';
@@ -495,15 +495,10 @@ class _VideoArtworkState extends State<_VideoArtwork> {
 
   Future<Uint8List?> _thumbnail() => _thumbnailCache.putIfAbsent(
     widget.video.id,
-    () => VideoThumbnail.thumbnailData(
-      video: widget.video.path,
-      imageFormat: ImageFormat.JPEG,
+    () => MediaCatalog().loadVideoThumbnail(
+      widget.video.path,
       maxWidth: widget.large ? 720 : 360,
-      quality: 78,
-      timeMs: widget.video.durationMs > 0
-          ? (widget.video.durationMs * 0.12).round()
-          : 1000,
-    ).catchError((_) => null),
+    ),
   );
 
   @override
@@ -551,22 +546,6 @@ class _VideoArtworkState extends State<_VideoArtwork> {
                   ),
                 ),
               ),
-            Container(
-              padding: EdgeInsets.all(widget.large ? 15 : 9),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.48),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.55),
-                  width: 1.2,
-                ),
-              ),
-              child: Icon(
-                Icons.play_arrow_rounded,
-                color: Colors.white,
-                size: widget.large ? 35 : 22,
-              ),
-            ),
             Positioned(
               right: 9,
               bottom: 8,
