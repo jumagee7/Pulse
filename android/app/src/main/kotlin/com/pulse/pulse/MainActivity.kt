@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : AudioServiceActivity() {
     private var pendingIncomingAudioIntent: Intent? = null
+    private var mediaChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         pendingIncomingAudioIntent = intent?.takeIf(::isSupportedAudioIntent)
@@ -33,7 +34,45 @@ class MainActivity : AudioServiceActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingIncomingAudioIntent = intent.takeIf(::isSupportedAudioIntent)
+        val incoming = intent.takeIf(::isSupportedAudioIntent)
+        if (incoming == null) {
+            pendingIncomingAudioIntent = null
+        } else {
+            val payload = incomingAudioPayload(incoming)
+            val channel = mediaChannel
+            if (channel != null) {
+                channel.invokeMethod("incomingAudioIntent", payload)
+            } else {
+                pendingIncomingAudioIntent = incoming
+            }
+        }
+    }
+
+    private fun incomingAudioPayload(incoming: Intent): Map<String, String>? {
+        val uri = incoming.data ?: return null
+        val mimeType = incoming.type ?: contentResolver.getType(uri) ?: "audio/*"
+        var displayName = uri.lastPathSegment ?: "Audio file"
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) displayName = cursor.getString(index) ?: displayName
+                }
+            }
+        } catch (_: Exception) {
+            // The URI title is best-effort; playback uses the granted URI.
+        }
+        return mapOf(
+            "uri" to uri.toString(),
+            "mimeType" to mimeType,
+            "title" to displayName.substringBeforeLast('.'),
+        )
     }
 
     private fun isSupportedAudioIntent(intent: Intent): Boolean =
@@ -51,54 +90,15 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pulse/media")
-            .setMethodCallHandler { call, result ->
+        mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pulse/media")
+        mediaChannel!!.setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
                         "androidSdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
                         "consumeIncomingAudioIntent" -> {
                             val incoming = pendingIncomingAudioIntent
                             pendingIncomingAudioIntent = null
-                            if (incoming == null) {
-                                result.success(null)
-                            } else {
-                                val uri = incoming.data
-                                if (uri == null) {
-                                    result.success(null)
-                                } else {
-                                    val mimeType = incoming.type
-                                        ?: contentResolver.getType(uri)
-                                        ?: "audio/*"
-                                    var displayName = uri.lastPathSegment ?: "Audio file"
-                                    try {
-                                        contentResolver.query(
-                                            uri,
-                                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                                            null,
-                                            null,
-                                            null,
-                                        )?.use { cursor ->
-                                            if (cursor.moveToFirst()) {
-                                                val index = cursor.getColumnIndex(
-                                                    android.provider.OpenableColumns.DISPLAY_NAME,
-                                                )
-                                                if (index >= 0) {
-                                                    displayName = cursor.getString(index) ?: displayName
-                                                }
-                                            }
-                                        }
-                                    } catch (_: Exception) {
-                                        // The URI title is best-effort; playback uses the granted URI.
-                                    }
-                                    result.success(
-                                        mapOf(
-                                            "uri" to uri.toString(),
-                                            "mimeType" to mimeType,
-                                            "title" to displayName.substringBeforeLast('.'),
-                                        ),
-                                    )
-                                }
-                            }
+                            result.success(incoming?.let(::incomingAudioPayload))
                         }
                         "publishAudio" -> {
                             val sourcePath = call.argument<String>("sourcePath")
