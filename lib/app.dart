@@ -182,6 +182,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     _loopModeSubscription = widget.handler.player.loopModeStream.listen(
       (_) => unawaited(_persistPlaybackSnapshot()),
     );
+    _mediaCatalog.setIncomingAudioIntentHandler(_playIncomingAudioIntent);
     unawaited(_consumeIncomingAudioIntent());
     _scanMedia();
   }
@@ -1727,22 +1728,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     try {
       final incoming = await _mediaCatalog.consumeIncomingAudioIntent();
       if (incoming == null || !mounted) return;
-      final uri = incoming['uri']!;
-      final title = incoming['title']!;
-      final mimeType = incoming['mimeType']!;
-      _logDiagnosticEvent(
-        'file manager: received ACTION_VIEW uri=$uri mimeType=$mimeType title=$title',
-      );
-      final track = Track(
-        id: 'external:$uri',
-        title: title,
-        artist: 'Local file',
-        path: uri,
-      );
-      await widget.handler.playTracks([track], 0);
-      if (mounted) {
-        _logDiagnosticEvent('file manager: playback started for $uri');
-      }
+      await _playIncomingAudioIntent(incoming);
     } on MissingPluginException catch (error) {
       // The media channel belongs to the foreground Activity engine. It is
       // not guaranteed to exist when the app is being brought up by a
@@ -1754,6 +1740,33 @@ class _PulseAppShellState extends State<_PulseAppShell>
     } catch (error, stackTrace) {
       _logDiagnosticEvent(
         'file manager playback failed: $error\n$stackTrace',
+      );
+      if (mounted) _showMessage('Pulse could not play this file: $error');
+    }
+  }
+
+  Future<void> _playIncomingAudioIntent(Map<String, String> incoming) async {
+    if (!mounted) return;
+    final uri = incoming['uri']!;
+    final title = incoming['title']!;
+    final mimeType = incoming['mimeType']!;
+    _logDiagnosticEvent(
+      'file manager: received ACTION_VIEW uri=$uri mimeType=$mimeType title=$title',
+    );
+    try {
+      final track = Track(
+        id: 'external:$uri',
+        title: title,
+        artist: 'Local file',
+        path: uri,
+      );
+      await widget.handler.playTracks([track], 0);
+      if (mounted) {
+        _logDiagnosticEvent('file manager: playback started for $uri');
+      }
+    } catch (error, stackTrace) {
+      _logDiagnosticEvent(
+        'file manager playback failed: $error\\n$stackTrace',
       );
       if (mounted) _showMessage('Pulse could not play this file: $error');
     }
