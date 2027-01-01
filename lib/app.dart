@@ -462,12 +462,26 @@ class _PulseAppShellState extends State<_PulseAppShell>
         _loadingError =
             'Pulse could not read saved library, playback, or video progress data: ${error.message}';
       });
+    } catch (error, stackTrace) {
+      debugPrint('Pulse startup scan failed: $error\\n$stackTrace');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingError =
+            'Pulse could not finish loading your library. Check media permissions and try again.';
+      });
     }
   }
 
   Future<void> _restoreLastPlayback() async {
     if (widget.handler.queuedTracks.isNotEmpty) return;
-    final snapshot = await _store.loadPlaybackSnapshot();
+    PlaybackSnapshot? snapshot;
+    try {
+      snapshot = await _store.loadPlaybackSnapshot();
+    } catch (error) {
+      debugPrint('Pulse could not restore the saved playback queue: $error');
+      return;
+    }
     if (snapshot == null) return;
 
     final availableTracks = {for (final track in _tracks) track.id: track};
@@ -547,6 +561,9 @@ class _PulseAppShellState extends State<_PulseAppShell>
       _showMessage('Could not restore the last track: ${error.message}');
     } on PlatformException catch (error) {
       _showMessage(error.message ?? 'Could not restore the last track.');
+    } catch (error, stackTrace) {
+      debugPrint('Pulse playback restore failed: $error\\n$stackTrace');
+      _showMessage('Could not restore the previous playback session.');
     } finally {
       _restoringPlayback = false;
     }
