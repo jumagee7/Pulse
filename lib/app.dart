@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
@@ -110,11 +111,31 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _widgetArtworkNeedsUpdate = true;
   int _lastIndexedDownloadCount = -1;
   final List<String> _diagnosticsEvents = [];
+  FlutterExceptionHandler? _previousFlutterErrorHandler;
+  bool Function(Object, StackTrace)? _previousPlatformErrorHandler;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _previousFlutterErrorHandler = FlutterError.onError;
+    FlutterError.onError = (details) {
+      _logDiagnosticEvent(
+        'Flutter framework error: ${details.exception}\n'
+        '${details.stack ?? 'No stack trace supplied.'}',
+      );
+      final previous = _previousFlutterErrorHandler;
+      if (previous != null) {
+        previous(details);
+      } else {
+        FlutterError.presentError(details);
+      }
+    };
+    _previousPlatformErrorHandler = PlatformDispatcher.instance.onError;
+    PlatformDispatcher.instance.onError = (error, stackTrace) {
+      _logDiagnosticEvent('Uncaught asynchronous error: $error\n$stackTrace');
+      return _previousPlatformErrorHandler?.call(error, stackTrace) ?? false;
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_requestBatteryExemptionOnFirstLaunch());
     });
@@ -161,6 +182,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
     _loopModeSubscription = widget.handler.player.loopModeStream.listen(
       (_) => unawaited(_persistPlaybackSnapshot()),
     );
+    unawaited(_consumeIncomingAudioIntent());
     _scanMedia();
   }
 
@@ -198,6 +220,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
   void dispose() {
     unawaited(_persistPlaybackSnapshot());
     WidgetsBinding.instance.removeObserver(this);
+    FlutterError.onError = _previousFlutterErrorHandler;
+    PlatformDispatcher.instance.onError = _previousPlatformErrorHandler;
     widget.handler.setQueueExtender(null);
     widget.handler.downloads.removeListener(_onDownloadsChanged);
     pulseThemePalette.removeListener(_onWidgetThemeChanged);
@@ -1697,6 +1721,34 @@ class _PulseAppShellState extends State<_PulseAppShell>
   void _logDiagnosticEvent(String message) {
     _diagnosticsEvents.add('${DateTime.now().toIso8601String()} $message');
     if (_diagnosticsEvents.length > 60) _diagnosticsEvents.removeAt(0);
+  }
+
+  Future<void> _consumeIncomingAudioIntent() async {
+    try {
+      final incoming = await _mediaCatalog.consumeIncomingAudioIntent();
+      if (incoming == null || !mounted) return;
+      final uri = incoming['uri']!;
+      final title = incoming['title']!;
+      final mimeType = incoming['mimeType']!;
+      _logDiagnosticEvent(
+        'file manager: received ACTION_VIEW uri=$uri mimeType=$mimeType title=$title',
+      );
+      final track = Track(
+        id: 'external:$uri',
+        title: title,
+        artist: 'Local file',
+        path: uri,
+      );
+      await widget.handler.playTracks([track], 0);
+      if (mounted) {
+        _logDiagnosticEvent('file manager: playback started for $uri');
+      }
+    } catch (error, stackTrace) {
+      _logDiagnosticEvent(
+        'file manager playback failed: $error\n$stackTrace',
+      );
+      if (mounted) _showMessage('Pulse could not play this file: $error');
+    }
   }
 
   Future<void> _clearDiagnostics() async {
