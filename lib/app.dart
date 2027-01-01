@@ -1836,6 +1836,8 @@ class _PulseAppShellState extends State<_PulseAppShell>
   }
 
   Future<String> _buildDiagnostics() async {
+    await _diagnosticsReady;
+    await _diagnosticsWriteQueue;
     final buffer = StringBuffer()
       ..writeln('Pulse diagnostics')
       ..writeln('captured: ${DateTime.now().toIso8601String()}');
