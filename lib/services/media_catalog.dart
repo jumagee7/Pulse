@@ -13,6 +13,21 @@ class MediaCatalog {
     return await _channel.invokeMethod<int>('androidSdkInt') ?? 0;
   }
 
+  Future<Map<String, String>?> consumeIncomingAudioIntent() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    final values = await _channel.invokeMapMethod<Object?, Object?>(
+      'consumeIncomingAudioIntent',
+    );
+    if (values == null) return null;
+    final uri = values['uri'] as String?;
+    if (uri == null || uri.isEmpty) return null;
+    return {
+      'uri': uri,
+      'mimeType': values['mimeType'] as String? ?? 'audio/*',
+      'title': values['title'] as String? ?? 'Audio file',
+    };
+  }
+
   Future<List<Track>> scanAudio() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return [];
     final rows = await _channel.invokeListMethod<Object?>('scanAudio') ?? [];
