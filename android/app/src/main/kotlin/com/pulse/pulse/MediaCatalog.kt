@@ -279,6 +279,31 @@ object MediaCatalog {
         return rows
     }
 
+    fun loadVideoThumbnail(context: Context, rawUri: String, maxWidth: Int): ByteArray? {
+        val uri = Uri.parse(rawUri)
+        require(uri.scheme == "content" && uri.authority == "media") {
+            "A MediaStore video URI is required."
+        }
+        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.contentResolver.loadThumbnail(uri, Size(maxWidth, maxWidth), null)
+        } else {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } finally {
+                retriever.release()
+            }
+        } ?: return null
+        return try {
+            val output = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 86, output)
+            output.toByteArray().takeIf { it.isNotEmpty() }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     fun scanVideos(context: Context): List<Map<String, Any>> {
         val collection = videoCollection()
         val projection = arrayOf(
