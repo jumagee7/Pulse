@@ -1743,6 +1743,14 @@ class _PulseAppShellState extends State<_PulseAppShell>
       if (mounted) {
         _logDiagnosticEvent('file manager: playback started for $uri');
       }
+    } on MissingPluginException catch (error) {
+      // The media channel belongs to the foreground Activity engine. It is
+      // not guaranteed to exist when the app is being brought up by a
+      // background audio/widget engine, so an absent intent bridge must not
+      // be surfaced as a playback failure.
+      _logDiagnosticEvent(
+        'file manager intent bridge unavailable in this engine: $error',
+      );
     } catch (error, stackTrace) {
       _logDiagnosticEvent(
         'file manager playback failed: $error\n$stackTrace',
