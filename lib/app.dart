@@ -111,7 +111,7 @@ class _PulseAppShellState extends State<_PulseAppShell>
   bool _widgetArtworkNeedsUpdate = true;
   int _lastIndexedDownloadCount = -1;
   final List<String> _diagnosticsEvents = [];
-  FlutterExceptionHandler? _previousFlutterErrorHandler;
+  void Function(FlutterErrorDetails)? _previousFlutterErrorHandler;
   bool Function(Object, StackTrace)? _previousPlatformErrorHandler;
 
   @override
