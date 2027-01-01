@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:video_player/video_player.dart' hide VideoTrack;
+import 'package:video_thumbnail/video_thumbnail.dart';
 
 import '../models/track.dart';
 import '../services/library_store.dart';
@@ -473,7 +475,7 @@ class _VideoTile extends StatelessWidget {
   );
 }
 
-class _VideoArtwork extends StatelessWidget {
+class _VideoArtwork extends StatefulWidget {
   const _VideoArtwork({
     required this.video,
     required this.aspectRatio,
@@ -485,65 +487,108 @@ class _VideoArtwork extends StatelessWidget {
   final bool large;
 
   @override
+  State<_VideoArtwork> createState() => _VideoArtworkState();
+}
+
+class _VideoArtworkState extends State<_VideoArtwork> {
+  static final Map<String, Future<Uint8List?>> _thumbnailCache = {};
+
+  Future<Uint8List?> _thumbnail() => _thumbnailCache.putIfAbsent(
+    widget.video.id,
+    () => VideoThumbnail.thumbnailData(
+      video: widget.video.path,
+      imageFormat: ImageFormat.JPEG,
+      maxWidth: widget.large ? 720 : 360,
+      quality: 78,
+      timeMs: widget.video.durationMs > 0
+          ? (widget.video.durationMs * 0.12).round()
+          : 1000,
+    ).catchError((_) => null),
+  );
+
+  @override
   Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: aspectRatio,
-    child: Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [pulseRed.withValues(alpha: 0.22), pulseSurface],
-        ),
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Positioned(
-            right: -15,
-            top: -25,
-            child: Icon(
-              Icons.graphic_eq_rounded,
-              size: large ? 170 : 90,
-              color: pulseRed.withValues(alpha: 0.13),
-            ),
-          ),
-          Container(
-            padding: EdgeInsets.all(large ? 15 : 9),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.48),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: pulseRed.withValues(alpha: 0.55),
-                width: 1.2,
+    aspectRatio: widget.aspectRatio,
+    child: FutureBuilder<Uint8List?>(
+      future: _thumbnail(),
+      builder: (context, snapshot) {
+        final bytes = snapshot.data;
+        return Stack(
+          fit: StackFit.expand,
+          alignment: Alignment.center,
+          children: [
+            if (bytes != null)
+              Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
+            else
+              Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [pulseRed.withValues(alpha: 0.22), pulseSurface],
+                  ),
+                ),
+                child: Center(
+                  child: Icon(
+                    Icons.movie_creation_outlined,
+                    size: widget.large ? 72 : 42,
+                    color: pulseRed.withValues(alpha: 0.5),
+                  ),
+                ),
               ),
-            ),
-            child: Icon(
-              Icons.play_arrow_rounded,
-              color: Colors.white,
-              size: large ? 35 : 22,
-            ),
-          ),
-          Positioned(
-            right: 9,
-            bottom: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            if (bytes != null)
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: 0.42),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            Container(
+              padding: EdgeInsets.all(widget.large ? 15 : 9),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.78),
-                borderRadius: BorderRadius.circular(5),
+                color: Colors.black.withValues(alpha: 0.48),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.55),
+                  width: 1.2,
+                ),
               ),
-              child: Text(
-                _formatDuration(video.durationMs),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
+              child: Icon(
+                Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: widget.large ? 35 : 22,
+              ),
+            ),
+            Positioned(
+              right: 9,
+              bottom: 8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  _formatDuration(widget.video.durationMs),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
-      ),
+          ],
+        );
+      },
     ),
   );
 }
@@ -1514,14 +1559,27 @@ class _LocalVideoPlayerScreenState extends State<LocalVideoPlayerScreen> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  for (final next
-                      in widget.videos
+                  SizedBox(
+                    height: 252,
+                    child: ListView.separated(
+                      key: const PageStorageKey<String>('video-up-next-list'),
+                      primary: false,
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      itemCount: widget.videos
                           .where((video) => video.id != widget.video.id)
-                          .take(3))
-                    _VideoTile(
-                      video: next,
-                      onTap: () => widget.onPlayVideo(next),
+                          .length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 0),
+                      itemBuilder: (context, index) {
+                        final next = widget.videos
+                            .where((video) => video.id != widget.video.id)
+                            .elementAt(index);
+                        return _VideoTile(
+                          video: next,
+                          onTap: () => widget.onPlayVideo(next),
+                        );
+                      },
                     ),
+                  ),
                 ],
               ),
             ),
